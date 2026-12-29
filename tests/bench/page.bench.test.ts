@@ -3,7 +3,7 @@
  * Times the initial scan of a large synthetic listing and a mutation burst.
  */
 import { PriceFixerContent } from '../../src/content/priceFixerContent';
-import { CARDS, card, buildPage, tick, fmt } from './syntheticPage';
+import { buildPage, CARDS, card, fmt, tick } from './syntheticPage';
 
 const ROUNDS = 3;
 
@@ -59,6 +59,6 @@ test('benchmark', async () => {
     `cards=${CARDS} highlights=${highlights}\n` +
       `  initial scan : ${fmt(initial)}\n` +
       `  200 mutations: ${fmt(mutation)}\n` +
-      `  rescan       : ${fmt(rescan)}`
+      `  rescan       : ${fmt(rescan)}`,
   );
 }, 600000);

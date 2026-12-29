@@ -2,7 +2,7 @@
  * Price detection and rounding.
  */
 
-import { RegexPatterns, CurrencyDetection, PersianDigits } from './regexPatterns';
+import { CurrencyDetection, PersianDigits, RegexPatterns } from './regexPatterns';
 
 export interface PriceMatch {
   value: number;
@@ -19,7 +19,7 @@ export class PricePatterns {
 
   /** User-defined patterns (see customRules.ts); each must capture `amount`. */
   public static setExtraPatterns(patterns: RegExp[]): void {
-    this.extraPatterns = patterns.filter(pattern => pattern.global);
+    this.extraPatterns = patterns.filter((pattern) => pattern.global);
     this.clearCache();
   }
 
@@ -46,7 +46,7 @@ export class PricePatterns {
     } else if (/[.,]/.test(cleanStr)) {
       const sep = cleanStr.includes('.') ? '.' : ',';
       const parts = cleanStr.split(sep);
-      const allGroupsOfThree = parts.slice(1).every(group => group.length === 3);
+      const allGroupsOfThree = parts.slice(1).every((group) => group.length === 3);
 
       if (parts.length > 2 || (parts.length === 2 && allGroupsOfThree)) {
         // 1.299 / 1,299 / 12.345.678 → thousand separators
@@ -57,7 +57,7 @@ export class PricePatterns {
       }
     }
 
-    return parseFloat(cleanStr) || 0;
+    return Number.parseFloat(cleanStr) || 0;
   }
 
   /**
@@ -176,11 +176,10 @@ export class PricePatterns {
    */
   private static applyPattern(text: string, pattern: RegExp, patternName: string): PriceMatch[] {
     const matches: PriceMatch[] = [];
-    let match: RegExpExecArray | null;
 
     pattern.lastIndex = 0;
 
-    while ((match = pattern.exec(text)) !== null) {
+    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
       const amount = match.groups?.amount;
 
       if (amount) {
@@ -239,7 +238,7 @@ export class PricePatterns {
   public static mayContainPrice(text: string): boolean {
     return (
       CurrencyDetection.marker.test(text) ||
-      this.extraPatterns.some(pattern => {
+      this.extraPatterns.some((pattern) => {
         pattern.lastIndex = 0;
 
         return pattern.test(text);
@@ -393,7 +392,7 @@ export class PricePatterns {
       const isIndianGrouping =
         originalGroups.length >= 3 &&
         originalGroups[originalGroups.length - 1].length === 3 &&
-        originalGroups.slice(1, -1).every(group => group.length === 2);
+        originalGroups.slice(1, -1).every((group) => group.length === 2);
 
       if (isIndianGrouping) {
         let rest = intPart.slice(0, -3);

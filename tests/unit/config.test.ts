@@ -3,8 +3,8 @@
  * instead of silently never matching.
  */
 
-import shopsSchema from '../../src/config/schema/shops.schema.json';
 import protectedFile from '../../src/config/protected-sites.json';
+import shopsSchema from '../../src/config/schema/shops.schema.json';
 import { hostMatchesPattern } from '../../src/sites/domains';
 import { findShop, getPriceElements, SHOPS } from '../../src/sites/shops';
 import { detectPaymentPage, isBlockedSite, protectedHostReason } from '../../src/sites/siteGuard';
@@ -17,7 +17,7 @@ function duplicates(values: string[]): string[] {
 }
 
 function invalidSelectors(selectors: string[]): string[] {
-  return selectors.filter(selector => {
+  return selectors.filter((selector) => {
     try {
       document.querySelector(selector);
 
@@ -32,24 +32,28 @@ describe('shops.json', () => {
   const categories: string[] = shopsSchema.definitions.shop.properties.category.enum;
 
   it('has valid, lowercase domain patterns', () => {
-    const bad = SHOPS.flatMap(shop => shop.domains).filter(d => !DOMAIN_OR_WILDCARD.test(d));
+    const bad = SHOPS.flatMap((shop) => shop.domains).filter((d) => !DOMAIN_OR_WILDCARD.test(d));
 
     expect(bad).toEqual([]);
   });
 
   it('lists every domain pattern and shop name once', () => {
-    expect(duplicates(SHOPS.flatMap(shop => shop.domains))).toEqual([]);
-    expect(duplicates(SHOPS.map(shop => shop.name))).toEqual([]);
+    expect(duplicates(SHOPS.flatMap((shop) => shop.domains))).toEqual([]);
+    expect(duplicates(SHOPS.map((shop) => shop.name))).toEqual([]);
   });
 
   it('uses only the categories from the schema', () => {
-    const bad = SHOPS.filter(shop => !categories.includes(shop.category)).map(s => s.name);
+    const bad = SHOPS.filter((shop) => !categories.includes(shop.category)).map((s) => s.name);
 
     expect(bad).toEqual([]);
   });
 
   it('has selectors that parse', () => {
-    const all = SHOPS.flatMap(s => [...s.priceSelectors, ...s.skipSelectors, ...s.pageIndicators]);
+    const all = SHOPS.flatMap((s) => [
+      ...s.priceSelectors,
+      ...s.skipSelectors,
+      ...s.pageIndicators,
+    ]);
 
     expect(invalidSelectors(all)).toEqual([]);
   });
@@ -57,21 +61,21 @@ describe('shops.json', () => {
 
 describe('protected-sites.json', () => {
   const groups = protectedFile.hostGroups;
-  const hosts = groups.flatMap(group => group.hosts);
-  const segments = protectedFile.pathSegmentGroups.flatMap(group => group.segments);
+  const hosts = groups.flatMap((group) => group.hosts);
+  const segments = protectedFile.pathSegmentGroups.flatMap((group) => group.segments);
 
   it('has valid, lowercase hosts, each listed once across all groups', () => {
-    expect(hosts.filter(h => !DOMAIN.test(h))).toEqual([]);
+    expect(hosts.filter((h) => !DOMAIN.test(h))).toEqual([]);
     expect(duplicates(hosts)).toEqual([]);
   });
 
   it('has unique group ids and a reason for every group', () => {
-    expect(duplicates(groups.map(group => group.id))).toEqual([]);
-    expect(groups.filter(group => !group.reason.trim()).map(g => g.id)).toEqual([]);
+    expect(duplicates(groups.map((group) => group.id))).toEqual([]);
+    expect(groups.filter((group) => !group.reason.trim()).map((g) => g.id)).toEqual([]);
   });
 
   it('has unique lowercase path segments without "cart"', () => {
-    expect(segments.filter(s => !/^[a-z0-9-]+$/.test(s))).toEqual([]);
+    expect(segments.filter((s) => !/^[a-z0-9-]+$/.test(s))).toEqual([]);
     expect(duplicates(segments)).toEqual([]);
     expect(segments).not.toContain('cart');
   });
@@ -81,9 +85,9 @@ describe('protected-sites.json', () => {
   });
 
   it('never protects a known shop by host (shops would stop working)', () => {
-    const shopDomains = SHOPS.flatMap(shop => shop.domains).filter(d => !d.endsWith('.*'));
+    const shopDomains = SHOPS.flatMap((shop) => shop.domains).filter((d) => !d.endsWith('.*'));
 
-    expect(shopDomains.filter(d => protectedHostReason(d) !== null)).toEqual([]);
+    expect(shopDomains.filter((d) => protectedHostReason(d) !== null)).toEqual([]);
   });
 
   it('is not bypassed by a trailing-dot (fully-qualified) hostname', () => {
@@ -174,6 +178,6 @@ describe('findShop', () => {
       <div class="a-star-rating"><span class="a-price" id="rating">4.5</span></div>`;
 
     expect(amazon).not.toBeNull();
-    expect(getPriceElements(amazon!).map(el => el.id)).toEqual(['price']);
+    expect(getPriceElements(amazon!).map((el) => el.id)).toEqual(['price']);
   });
 });

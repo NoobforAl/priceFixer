@@ -23,7 +23,7 @@ comes with Git for Windows, Scoop (`scoop install make`) or Chocolatey.
 | `make dev-test`    | Build for Chrome and serve the test page at `localhost:3456`     |
 | `make test`        | Jest unit tests                                                  |
 | `make bench`       | Scan / mutation / rescan timings on a 3,000-card synthetic page  |
-| `make format`      | Fix everything fixable: ESLint, Stylelint `--fix`, then Prettier |
+| `make format`      | Fix everything fixable: Biome, then Stylelint `--fix`            |
 | `make lint-css`    | Stylelint on `ui.css` and the pages' `<style>` blocks            |
 | `make css-unused`  | CSS selectors and variables that no extension page uses          |
 | `make outdated`    | Newer package versions: safe (same major) vs major updates       |
@@ -58,13 +58,13 @@ extension is not active on a page, click **Enable on this site**.
 
 ## Code style
 
-ESLint and Prettier run on every commit (Husky + lint-staged) and in CI with
-`--max-warnings 0`. Beyond Prettier's layout, ESLint requires:
+[Biome](https://biomejs.dev) lints and formats TypeScript, JavaScript, JSON, CSS
+and YAML (`biome.json`). It runs on every commit (Husky + lint-staged) and in
+CI, where warnings fail too. `make format` fixes what can be fixed. Markdown is
+not formatted.
 
-- braces on every `if` / `else` / loop body, even one-liners;
-- a blank line after a block, after declarations, and before `return`.
-
-All of it is auto-fixed by `make format`.
+Plain JavaScript (the extension pages, `scripts/`, config files) carries JSDoc
+types, which `make type-check` verifies with TypeScript.
 
 CSS (`ui.css` and the `<style>` blocks in `popup.html` / `options.html`) is
 checked by Stylelint (`stylelint-config-standard`, see `stylelint.config.mjs`)

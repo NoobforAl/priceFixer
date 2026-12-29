@@ -42,7 +42,7 @@ test('leak check: recycled DOM (add N, remove N) over many rounds', async () => 
   if (typeof nodeGlobal.gc !== 'function') {
     console.warn(
       'Run with `node --expose-gc` (e.g. NODE_OPTIONS=--expose-gc npm run bench) ' +
-        'for accurate heap numbers; falling back to un-forced GC.'
+        'for accurate heap numbers; falling back to un-forced GC.',
     );
   }
 
@@ -97,12 +97,12 @@ test('leak check: recycled DOM (add N, remove N) over many rounds', async () => 
   console.log(
     `round  heapMB  records  priceChanges  roundMs\n${samples
       .map(
-        s =>
+        (s) =>
           `${String(s.round).padStart(5)}  ${s.heapMB.toFixed(1).padStart(6)}  ` +
           `${String(s.records).padStart(7)}  ${String(s.priceChanges).padStart(12)}  ` +
-          `${s.roundMs.toFixed(0).padStart(7)}`
+          `${s.roundMs.toFixed(0).padStart(7)}`,
       )
-      .join('\n')}`
+      .join('\n')}`,
   );
 
   // Skip the first couple of rounds (JIT/warm-up); compare the trend across
@@ -113,15 +113,15 @@ test('leak check: recycled DOM (add N, remove N) over many rounds', async () => 
   const secondHalf = settled.slice(Math.floor(settled.length / 2));
   const avg = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
   const recordsRange = [
-    Math.min(...settled.map(s => s.records)),
-    Math.max(...settled.map(s => s.records)),
+    Math.min(...settled.map((s) => s.records)),
+    Math.max(...settled.map((s) => s.records)),
   ];
   const heapRange = [
-    Math.min(...settled.map(s => s.heapMB)),
-    Math.max(...settled.map(s => s.heapMB)),
+    Math.min(...settled.map((s) => s.heapMB)),
+    Math.max(...settled.map((s) => s.heapMB)),
   ];
-  const avgRoundFirst = avg(firstHalf.map(s => s.roundMs));
-  const avgRoundSecond = avg(secondHalf.map(s => s.roundMs));
+  const avgRoundFirst = avg(firstHalf.map((s) => s.roundMs));
+  const avgRoundSecond = avg(secondHalf.map((s) => s.roundMs));
 
   console.log(
     `\nLive DOM stays at ${BATCH} cards for every round after warm-up.\n` +
@@ -129,7 +129,7 @@ test('leak check: recycled DOM (add N, remove N) over many rounds', async () => 
       `(bounded and periodically pruned, not the live DOM's ${BATCH})\n` +
       `heapUsed:     oscillates ${heapRange[0].toFixed(1)}–${heapRange[1].toFixed(1)}MB\n` +
       `per-round time: ${avgRoundFirst.toFixed(0)}ms (first half) vs ${avgRoundSecond.toFixed(0)}ms (second half) — ` +
-      `flat means no growing per-round cost from accumulated state`
+      'flat means no growing per-round cost from accumulated state',
   );
 
   instance.destroy();

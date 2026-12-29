@@ -23,7 +23,7 @@ const digit = String.raw`[\d۰-۹٠-٩]`;
 // Separators: "." "," Arabic thousands (٬ U+066C) and decimal (٫ U+066B),
 // plus the Swiss/French apostrophe thousands separator (straight ' U+0027 and typographic ’ U+2019: "1'234.50").
 const groupSep = String.raw`[.,٬'’\x20\u00a0\u202f]`;
-const decimalSep = String.raw`[.,٫]`;
+const decimalSep = '[.,٫]';
 
 // Shared amount grammar (interpolated as a pattern, not a string):
 //   1,234.99 / 1.234,99 / 1234 / 12,345 / 5.99 / 0.99 / ۱٬۲۹۹٬۰۰۰
@@ -157,14 +157,14 @@ export const PersianDigits = {
   converter: regex('g')`[۰-۹٠-٩]`,
 
   convertToEnglish(str: string): string {
-    return str.replace(this.converter, digit => {
-      const persianIndex = this.persian.indexOf(digit);
+    return str.replace(this.converter, (char) => {
+      const persianIndex = this.persian.indexOf(char);
 
       if (persianIndex >= 0) {
         return this.english[persianIndex];
       }
 
-      return this.english[this.arabic.indexOf(digit)];
+      return this.english[this.arabic.indexOf(char)];
     });
   },
 
@@ -176,6 +176,6 @@ export const PersianDigits = {
       return str;
     }
 
-    return str.replace(/\d/g, digit => table[Number(digit)]);
+    return str.replace(/\d/g, (char) => table[Number(char)]);
   },
 };

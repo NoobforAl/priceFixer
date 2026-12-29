@@ -43,8 +43,8 @@ const config: ProtectedSitesConfig = protectedFile;
 /** Path segment → reason; the first group listing a segment wins. */
 const SEGMENT_REASONS: ReadonlyMap<string, string> = new Map(
   config.pathSegmentGroups
-    .flatMap(group => group.segments.map(segment => [segment, group.reason] as const))
-    .reverse()
+    .flatMap((group) => group.segments.map((segment) => [segment, group.reason] as const))
+    .reverse(),
 );
 const CARD_FIELD_SELECTOR = config.cardFieldSelectors.join(',');
 
@@ -67,7 +67,7 @@ export function normalizeBlockedSites(raw: unknown): string[] {
 }
 
 export function isBlockedSite(hostname: string, blockedSites: string[]): boolean {
-  return blockedSites.some(domain => domainMatches(hostname, domain));
+  return blockedSites.some((domain) => domainMatches(hostname, domain));
 }
 
 export interface PaymentSignal {
@@ -78,8 +78,8 @@ export interface PaymentSignal {
 
 /** Reason for a protected host ("payment gateway", "bank site", ...), or null. */
 export function protectedHostReason(hostname: string): string | null {
-  const group = config.hostGroups.find(g =>
-    g.hosts.some(domain => domainMatches(hostname, domain))
+  const group = config.hostGroups.find((g) =>
+    g.hosts.some((domain) => domainMatches(hostname, domain)),
   );
 
   return group ? group.reason : null;
@@ -94,11 +94,11 @@ export function protectedPathReason(url: URL | Location): string | null {
   const segments = url.pathname
     .toLowerCase()
     .split('/')
-    .map(seg => seg.replace(/\.(html?|php|aspx?|jsp)$/, ''));
+    .map((seg) => seg.replace(/\.(html?|php|aspx?|jsp)$/, ''));
   // Subdomain labels only: "pay.shop.com" yes, "pay.com" itself no.
   const labels = canonicalHost(url.hostname).split('.').slice(0, -2);
 
-  const part = [...segments, ...labels].find(p => SEGMENT_REASONS.has(p));
+  const part = [...segments, ...labels].find((p) => SEGMENT_REASONS.has(p));
 
   return part === undefined ? null : (SEGMENT_REASONS.get(part) ?? null);
 }
@@ -117,7 +117,7 @@ export function hasCardForm(root: ParentNode): boolean {
 
 export function detectPaymentPage(
   location: URL | Location = window.location,
-  root: ParentNode = document
+  root: ParentNode = document,
 ): PaymentSignal {
   const hostReason = protectedHostReason(location.hostname);
 

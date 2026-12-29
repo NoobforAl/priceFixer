@@ -31,7 +31,6 @@ pids
 
 # Cache
 .npm
-.eslintcache
 
 # Optional npm cache directory
 .npm

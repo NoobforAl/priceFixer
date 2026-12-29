@@ -32,14 +32,14 @@ export const EMPTY_RULES: CustomRules = {
 export function normalizeRules(raw: unknown): CustomRules {
   const input = (raw || {}) as Partial<CustomRules>;
   const lines = (value: unknown): string[] =>
-    Array.isArray(value) ? value.map(item => String(item).trim()).filter(Boolean) : [];
+    Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : [];
   const selectors: Record<string, string[]> = {};
 
   if (input.excludeSelectors && typeof input.excludeSelectors === 'object') {
     for (const [domain, list] of Object.entries(input.excludeSelectors)) {
       const clean = lines(list);
 
-      if (clean.length) {
+      if (clean.length > 0) {
         selectors[domain] = clean;
       }
     }
@@ -79,7 +79,7 @@ export function compileRules(rules: CustomRules, domain: string): CompiledRules 
   const selectors = [
     ...(rules.excludeSelectors['*'] || []),
     ...(rules.excludeSelectors[domain] || []),
-  ].filter(selector => validSelector(selector, errors));
+  ].filter((selector) => validSelector(selector, errors));
 
   const extraPatterns: RegExp[] = [];
 
@@ -97,9 +97,9 @@ export function compileRules(rules: CustomRules, domain: string): CompiledRules 
   }
 
   return {
-    excludeSelector: selectors.length ? selectors.join(', ') : null,
+    excludeSelector: selectors.length > 0 ? selectors.join(', ') : null,
     excludePatterns: rules.excludePatterns
-      .map(source => compile(source, 'iu', errors))
+      .map((source) => compile(source, 'iu', errors))
       .filter((pattern): pattern is RegExp => pattern !== null),
     extraPatterns,
     errors,

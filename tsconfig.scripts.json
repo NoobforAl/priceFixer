@@ -1,0 +1,15 @@
+{
+  // Type-checks the Node scripts and config files through their JSDoc comments.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["ES2023"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["scripts/**/*.js", "webpack.config.js", "jest.config.js"]
+}

@@ -28,7 +28,9 @@ checks the data itself (domain format, duplicates, selectors parse).
   - **Replace mode**: silently swaps the text.
   - Every change is a `ProcessedRecord` (`originals` / `inserted` nodes).
     `restoreOriginal()` re-inserts the originals in front of the inserted nodes
-    and removes only what we added — never touches sibling nodes.
+    and removes only what we added — never touches sibling nodes. A record whose
+    content the site has replaced or rewritten itself is dropped, so an outdated
+    price never comes back.
   - **Split prices**: "compact" elements (≤40 chars of text, child elements,
     currency marker) are scanned as one string mapped back to text nodes.
     Screen-reader-only nodes (Amazon `.a-offscreen`) are processed separately,
@@ -55,7 +57,9 @@ checks the data itself (domain format, duplicates, selectors parse).
   - Settings in `storage.sync` (`globalEnabled`, `displayMode`, `roundingStep`,
     `siteSettings[domain]`), stats in `storage.local`, and a per-site **session
     pause** in `storage.session` (`pausedSites`): after "Show originals" the
-    site stays untouched until Rescan / re-enable.
+    site stays untouched until Rescan / re-enable. Content scripts can only read
+    that storage after the background calls `setAccessLevel`; where that is
+    missing they ask the background (`getSitePaused` / `setSitePaused`).
   - **Custom rounding step**: `roundingStep` (global) and
     `siteSettings[domain].roundingStep` (per-site override; `0` forces the
     default on that site) switch every matched price — not just charm prices —
@@ -122,7 +126,9 @@ checks the data itself (domain format, duplicates, selectors parse).
 - `manifest.json` - Chrome Manifest V3.
 - `manifest.firefox.json` - Firefox Manifest V3 (uses `background.scripts`
   instead of `service_worker`).
-- `eslint.config.js` - ESLint flat config (v10).
+- `biome.json` - Biome config: linter and formatter for TS, JS, JSON, CSS, YAML.
+- `tsconfig.pages.json` / `tsconfig.scripts.json` - Type-check the plain JS pages
+  and the Node scripts through their JSDoc comments.
 
 ## Build output
 
@@ -189,7 +195,8 @@ Popup communicates with content script via `tabs.sendMessage`. Actions:
 with the full status object (`enabled`, `globalEnabled`, `siteEnabled`,
 `sitePaused`, `siteBlocked`, `blockedSites`, `pauseOnPayment`, `paymentPage`,
 `paymentReason`, `displayMode`, `processedCount`, `changes`, …). The content
-script also listens to `storage.onChanged` so other tabs follow.
+script also listens to `storage.onChanged` so other tabs follow; a change to the
+mode, rounding step, rules or any switch updates the open page.
 
 ## CI/CD
 

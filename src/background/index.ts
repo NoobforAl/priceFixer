@@ -12,106 +12,97 @@ interface BackgroundMessage {
   action: string;
   enabled?: boolean;
   processedCount?: number;
+  domain?: string;
+  paused?: boolean;
 }
 
-type MessageResponse = TabState | { success: true } | { error: string };
+type MessageResponse = TabState | { success: true } | { paused: boolean } | { error: string };
 
-class PriceFixerBackground {
+/**
+ * One API object. Firefox defines both `chrome` and `browser`: registering on
+ * each would run every handler twice and inject the content script twice.
+ */
+function getApi(): typeof chrome | null {
+  if (typeof chrome !== 'undefined' && chrome.runtime) {
+    return chrome;
+  }
+
+  if (typeof browser !== 'undefined' && browser.runtime) {
+    return browser;
+  }
+
+  return null;
+}
+
+const api = getApi();
+
+export class PriceFixerBackground {
   private tabStates: Map<number, TabState> = new Map();
 
   constructor() {
-    this.init();
-  }
-
-  private init(): void {
+    this.openSessionStorage();
     this.setupEventListeners();
   }
 
-  private setupEventListeners(): void {
-    // Handle extension installation
-    if (typeof chrome !== 'undefined' && chrome.runtime) {
-      chrome.runtime.onInstalled.addListener(details => {
-        if (details.reason === 'install') {
-          this.showWelcomeNotification();
-        }
-
-        this.injectIntoOpenTabs();
+  /**
+   * storage.session is closed to content scripts by default; they keep the
+   * "originals shown on this site" flag there. Browsers without
+   * setAccessLevel use the getSitePaused / setSitePaused messages instead.
+   */
+  private openSessionStorage(): void {
+    api?.storage?.session
+      ?.setAccessLevel?.({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })
+      .catch(() => {
+        // Content scripts fall back to messages
       });
-
-      // Handle tab updates
-      chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-        if (changeInfo.status === 'complete' && tab.url) {
-          this.initializeTabState(tabId);
-        }
-      });
-
-      // Clean up tab state when tab is removed
-      chrome.tabs.onRemoved.addListener(tabId => {
-        this.tabStates.delete(tabId);
-      });
-
-      // Handle messages from content script
-      chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-        this.handleMessage(message, sender, sendResponse);
-
-        return true;
-      });
-
-      // Handle keyboard shortcut
-      if (chrome.commands) {
-        chrome.commands.onCommand.addListener(command => {
-          if (command === 'toggle-extension') {
-            this.toggleActiveTab();
-          }
-        });
-      }
-    }
-
-    // Firefox compatibility
-    if (typeof browser !== 'undefined' && browser.runtime) {
-      browser.runtime.onInstalled.addListener((details: chrome.runtime.InstalledDetails) => {
-        if (details.reason === 'install') {
-          this.showWelcomeNotification();
-        }
-
-        this.injectIntoOpenTabs();
-      });
-
-      browser.tabs.onUpdated.addListener(
-        (tabId: number, changeInfo: { status?: string }, tab: { url?: string }) => {
-          if (changeInfo.status === 'complete' && tab.url) {
-            this.initializeTabState(tabId);
-          }
-        }
-      );
-
-      browser.tabs.onRemoved.addListener((tabId: number) => {
-        this.tabStates.delete(tabId);
-      });
-
-      browser.runtime.onMessage.addListener(
-        (message: BackgroundMessage, sender: chrome.runtime.MessageSender) => {
-          return new Promise<MessageResponse>(resolve => {
-            this.handleMessage(message, sender, resolve);
-          });
-        }
-      );
-    }
   }
 
+  private setupEventListeners(): void {
+    if (!api) {
+      return;
+    }
+
+    api.runtime.onInstalled.addListener((details) => {
+      if (details.reason === 'install') {
+        this.showWelcomeNotification();
+      }
+
+      void this.injectIntoOpenTabs();
+    });
+
+    api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+      if (changeInfo.status === 'complete' && tab.url) {
+        this.initializeTabState(tabId);
+      }
+    });
+
+    api.tabs.onRemoved.addListener((tabId) => {
+      this.tabStates.delete(tabId);
+    });
+
+    // Returning true keeps the channel open for the asynchronous replies
+    api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      void this.handleMessage(message, sender, sendResponse);
+
+      return true;
+    });
+
+    // Keyboard shortcut (Firefox for Android has no commands API)
+    api.commands?.onCommand.addListener((command) => {
+      if (command === 'toggle-extension') {
+        void this.toggleActiveTab();
+      }
+    });
+  }
+
+  /** Shown only when the optional `notifications` permission was granted. */
   private showWelcomeNotification(): void {
-    const notification: chrome.notifications.NotificationCreateOptions = {
+    api?.notifications?.create('welcome', {
       type: 'basic',
       iconUrl: 'icons/icon-128.png',
       title: 'Price Fixer Installed!',
       message: 'Automatically rounds up prices on web pages.',
-    };
-
-    if (typeof chrome !== 'undefined' && chrome.notifications) {
-      chrome.notifications.create('welcome', notification);
-    } else if (typeof browser !== 'undefined' && browser.notifications) {
-      browser.notifications.create('welcome', notification);
-    }
+    });
   }
 
   /**
@@ -120,14 +111,7 @@ class PriceFixerBackground {
    * popup works immediately instead of silently failing until a reload.
    */
   private async injectIntoOpenTabs(): Promise<void> {
-    const api =
-      typeof chrome !== 'undefined' && chrome.scripting
-        ? chrome
-        : typeof browser !== 'undefined' && browser.scripting
-          ? browser
-          : null;
-
-    if (!api) {
+    if (!api?.scripting) {
       return;
     }
 
@@ -159,11 +143,11 @@ class PriceFixerBackground {
     }
   }
 
-  private handleMessage(
+  private async handleMessage(
     message: BackgroundMessage,
     sender: chrome.runtime.MessageSender,
-    sendResponse: (response: MessageResponse) => void
-  ): void {
+    sendResponse: (response: MessageResponse) => void,
+  ): Promise<void> {
     const tabId = sender.tab?.id;
 
     if (!tabId) {
@@ -186,56 +170,65 @@ class PriceFixerBackground {
         sendResponse({ success: true });
         break;
 
+      case 'getSitePaused': {
+        const paused = await this.readPausedSites();
+
+        sendResponse({ paused: paused[message.domain ?? ''] === true });
+        break;
+      }
+
+      case 'setSitePaused':
+        await this.writeSitePaused(message.domain ?? '', message.paused === true);
+        sendResponse({ success: true });
+        break;
+
       default:
         sendResponse({ error: 'Unknown action' });
     }
   }
 
-  private toggleActiveTab(): void {
-    const api =
-      typeof chrome !== 'undefined' && chrome.tabs
-        ? chrome
-        : typeof browser !== 'undefined'
-          ? browser
-          : null;
+  private async readPausedSites(): Promise<Record<string, boolean>> {
+    try {
+      const result = await api?.storage.session.get(['pausedSites']);
 
-    if (!api?.tabs) {
-      return;
+      return (result?.pausedSites || {}) as Record<string, boolean>;
+    } catch {
+      return {};
+    }
+  }
+
+  private async writeSitePaused(domain: string, paused: boolean): Promise<void> {
+    const pausedSites = await this.readPausedSites();
+
+    if (paused) {
+      pausedSites[domain] = true;
+    } else {
+      delete pausedSites[domain];
     }
 
-    api.tabs.query({ active: true, currentWindow: true }, tabs => {
-      if (tabs[0]?.id) {
-        this.sendToContentScript(tabs[0].id, { action: 'toggle' });
+    try {
+      await api?.storage.session.set({ pausedSites });
+    } catch {
+      // Session storage not available
+    }
+  }
+
+  private async toggleActiveTab(): Promise<void> {
+    try {
+      const tabs = await api?.tabs.query({ active: true, currentWindow: true });
+      const tabId = tabs?.[0]?.id;
+
+      if (tabId) {
+        await api?.tabs.sendMessage(tabId, { action: 'toggle' });
       }
-    });
-  }
-
-  private sendToContentScript(tabId: number, message: { action: string }): void {
-    if (typeof chrome !== 'undefined' && chrome.tabs) {
-      chrome.tabs.sendMessage(tabId, message).catch(() => {
-        // Tab might not have content script injected
-      });
-    } else if (typeof browser !== 'undefined' && browser.tabs) {
-      browser.tabs.sendMessage(tabId, message).catch(() => {
-        // Tab might not have content script injected
-      });
+    } catch {
+      // Tab might not have content script injected
     }
   }
 
-  public getTabState(tabId: number): TabState {
+  private getTabState(tabId: number): TabState {
     return this.tabStates.get(tabId) || { enabled: true, processedCount: 0 };
   }
-
-  public setTabState(tabId: number, state: TabState): void {
-    this.tabStates.set(tabId, state);
-  }
 }
 
-// Initialize background script
 new PriceFixerBackground();
-
-// Export for testing (only in test environment)
-declare const module: { exports?: Record<string, unknown> } | undefined;
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { PriceFixerBackground };
-}

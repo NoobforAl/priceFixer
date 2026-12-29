@@ -68,7 +68,7 @@ describe('payment page detection', () => {
     expect(isPaymentUrl(new URL('https://shop.com/checkouts/abc/payment'))).toBe(true);
     expect(isPaymentUrl(new URL('https://shop.com/account/billing'))).toBe(true);
     expect(isPaymentUrl(new URL('https://shop.com/gp/buy/payselect/handlers/display.html'))).toBe(
-      true
+      true,
     );
     expect(isPaymentUrl(new URL('https://shop.com/Checkout.aspx'))).toBe(true);
     expect(isPaymentUrl(new URL('https://pay.shop.com/'))).toBe(true);
@@ -94,10 +94,10 @@ describe('payment page detection', () => {
 
   it('reports the strongest signal first', () => {
     expect(detectPaymentPage(new URL('https://www.paypal.com/checkout'), document).reason).toBe(
-      'payment gateway'
+      'payment gateway',
     );
     expect(detectPaymentPage(new URL('https://shop.com/checkout'), document).reason).toBe(
-      'checkout page'
+      'checkout page',
     );
   });
 });

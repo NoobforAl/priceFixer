@@ -1,6 +1,6 @@
 import { PriceFixerContent } from '../../src/content/priceFixerContent';
 
-const tick = (): Promise<void> => new Promise(r => setTimeout(r, 10));
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
 
 const instances: PriceFixerContent[] = [];
 
@@ -57,7 +57,7 @@ describe('highlight mode', () => {
 
   test('detects a price split across child elements', async () => {
     await boot(
-      '<span class="a-price"><span class="sym">$</span><span class="whole">5<span class="dec">.</span></span><span class="frac">99</span></span>'
+      '<span class="a-price"><span class="sym">$</span><span class="whole">5<span class="dec">.</span></span><span class="frac">99</span></span>',
     );
     const price = document.querySelector('.a-price')!;
 
@@ -70,7 +70,7 @@ describe('highlight mode', () => {
 
     await boot(
       `<span class="a-price"><span class="a-offscreen" style="${sr}">$9.99</span>` +
-        '<span aria-hidden="true"><span class="a-price-whole">9<span class="a-price-decimal">.</span></span><span class="a-price-fraction">99</span></span></span>'
+        '<span aria-hidden="true"><span class="a-price-whole">9<span class="a-price-decimal">.</span></span><span class="a-price-fraction">99</span></span></span>',
     );
     expect(document.querySelector('.a-offscreen')!.textContent).toBe('$10');
     expect(document.querySelector('[aria-hidden]')!.textContent).toBe('10');
@@ -143,7 +143,7 @@ describe('highlight mode', () => {
   test('neighbouring price and unit price in one container do not fuse (Walmart)', async () => {
     await boot(
       '<div class="p"><span class="flex"><span>Now</span><span>$</span><span>11</span><span>87</span></span>' +
-        '<span class="strike"><span>$</span><span>20.99</span></span><span class="unit">57.8 ¢/ea</span></div>'
+        '<span class="strike"><span>$</span><span>20.99</span></span><span class="unit">57.8 ¢/ea</span></div>',
     );
     expect(document.querySelector('.p')!.textContent).toBe('Now$12$2157.8 ¢/ea');
   });
@@ -290,14 +290,16 @@ describe('site guard', () => {
   const send = (instance: PriceFixerContent, message: unknown): Record<string, unknown> => {
     let reply: unknown;
 
-    (instance as unknown as Internals).handleMessage(message, r => (reply = r));
+    (instance as unknown as Internals).handleMessage(message, (r) => {
+      reply = r;
+    });
 
     return reply as Record<string, unknown>;
   };
 
   test('a page with a card form is left untouched', async () => {
     const instance = await boot(
-      '<p>Total: <span>$49.99</span></p><form><input autocomplete="cc-number"></form>'
+      '<p>Total: <span>$49.99</span></p><form><input autocomplete="cc-number"></form>',
     );
 
     expect(document.querySelectorAll('.pf-highlight')).toHaveLength(0);

@@ -59,13 +59,13 @@ test-watch: ## Run Jest in watch mode
 bench: ## Scan / mutation / rescan timings on a 3,000-card synthetic page
 	$(NPM) run bench
 
-type-check: ## TypeScript check (tsc --noEmit)
+type-check: ## TypeScript check, plus the JSDoc types of the plain JS files
 	$(NPM) run type-check
 
-lint: ## ESLint, fails on any warning
+lint: ## Biome linter, fails on any warning
 	$(NPM) run lint
 
-lint-fix: ## Auto-fix ESLint issues (braces, blank lines, ...)
+lint-fix: ## Auto-fix Biome lint issues (braces, template strings, ...)
 	$(NPM) run lint:fix
 
 lint-css: ## Stylelint on ui.css and the <style> blocks of popup.html / options.html
@@ -77,10 +77,10 @@ css-unused: ## Report CSS selectors and variables no extension page uses
 lint-addon: build-firefox ## Mozilla's add-on linter on the Firefox build (as AMO runs it)
 	$(NPM) run lint:addon
 
-format: ## Format everything: ESLint --fix, Stylelint --fix, then Prettier
+format: ## Fix lint, import order and formatting (Biome), then Stylelint --fix
 	$(NPM) run format
 
-format-check: ## Check formatting without writing
+format-check: ## Check formatting and import order without writing
 	$(NPM) run format:check
 
 fix: format ## Alias for format

@@ -8,7 +8,7 @@
  * same synthetic page, to catch any regression from the extra DOM writes.
  */
 import { PriceFixerContent } from '../../src/content/priceFixerContent';
-import { CARDS, card, buildPage, tick, fmt } from './syntheticPage';
+import { buildPage, CARDS, card, fmt, tick } from './syntheticPage';
 
 const ROUNDS = 3;
 
@@ -80,6 +80,6 @@ test('benchmark: custom rounding step vs default charm-only', async () => {
       `    200 mutations: ${fmt(baseline.mutation)}\n` +
       `  custom step=1 (all prices) highlights=${stepped.highlights}\n` +
       `    initial scan : ${fmt(stepped.initial)}\n` +
-      `    200 mutations: ${fmt(stepped.mutation)}`
+      `    200 mutations: ${fmt(stepped.mutation)}`,
   );
 }, 600000);

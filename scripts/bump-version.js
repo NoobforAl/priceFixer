@@ -2,23 +2,30 @@
 // manifest.json and manifest.firefox.json in one go (they must always agree).
 //
 // Only the "version" values are rewritten, in place: re-serializing the JSON
-// would undo Prettier's layout (short arrays on one line) and fail
+// would undo Biome's layout (short arrays on one line) and fail
 // `make check`. Each file is parsed again afterwards to prove the edit landed
 // in the right place.
-const fs = require('fs');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 
-const version = process.argv[2];
+const version = process.argv[2] ?? '';
 
-if (!/^\d+\.\d+\.\d+$/.test(version || '')) {
+if (!/^\d+\.\d+\.\d+$/.test(version)) {
   console.error('Usage: node scripts/bump-version.js <major.minor.patch>');
   process.exit(1);
 }
 
 const root = path.join(__dirname, '..');
 
-/** The version fields of a file; package-lock.json repeats it under packages[""]. */
+/**
+ * The version fields of a file; package-lock.json repeats it under packages[""].
+ *
+ * @param {string} file
+ * @param {{ version: string, packages?: Record<string, { version?: string }> }} json
+ * @returns {(string | undefined)[]}
+ */
 function versionsOf(file, json) {
+  /** @type {(string | undefined)[]} */
   const versions = [json.version];
 
   if (file === 'package-lock.json') {
@@ -43,10 +50,10 @@ for (const file of [
   // before any dependency entry, so they are the first matches.
   let replaced = 0;
   const updated = text.replace(/("version"\s*:\s*)"[^"]*"/g, (match, key) =>
-    replaced++ < fields ? `${key}"${version}"` : match
+    replaced++ < fields ? `${key}"${version}"` : match,
   );
 
-  if (versionsOf(file, JSON.parse(updated)).some(value => value !== version)) {
+  if (versionsOf(file, JSON.parse(updated)).some((value) => value !== version)) {
     console.error(`${file}: could not set the version safely, nothing written`);
     process.exit(1);
   }

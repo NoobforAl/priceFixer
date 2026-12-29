@@ -46,7 +46,12 @@
         ".item-price",
         ".s-item__detail--primary"
       ],
-      "skipSelectors": [".s-item__hotness", ".s-item__watchCount", ".s-item__reviews", ".s-item__seller-info"]
+      "skipSelectors": [
+        ".s-item__hotness",
+        ".s-item__watchCount",
+        ".s-item__reviews",
+        ".s-item__seller-info"
+      ]
     },
     {
       "name": "Etsy",
@@ -233,7 +238,12 @@
       "name": "Nike",
       "category": "fashion",
       "domains": ["nike.*"],
-      "priceSelectors": ["[data-test=\"product-price\"]", ".product-price", ".css-1emn094", "[aria-label*=\"price\"]"]
+      "priceSelectors": [
+        "[data-test=\"product-price\"]",
+        ".product-price",
+        ".css-1emn094",
+        "[aria-label*=\"price\"]"
+      ]
     },
     {
       "name": "Adidas",
@@ -269,7 +279,12 @@
       "name": "SHEIN",
       "category": "fashion",
       "domains": ["shein.*"],
-      "priceSelectors": [".product-intro__head-price", ".product-price", ".from", "[class*=\"productPrice\"]"]
+      "priceSelectors": [
+        ".product-intro__head-price",
+        ".product-price",
+        ".from",
+        "[class*=\"productPrice\"]"
+      ]
     },
     {
       "name": "Forever 21",
