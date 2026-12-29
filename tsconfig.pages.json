@@ -1,0 +1,12 @@
+{
+  // Type-checks the plain-JS extension pages through their JSDoc comments.
+  // They are classic scripts sharing one global scope, as in the browser.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "types": ["chrome"]
+  },
+  "include": ["ui-common.js", "popup.js", "options.js"]
+}

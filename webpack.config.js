@@ -1,6 +1,12 @@
-const path = require('path');
+const path = require('node:path');
 const CopyPlugin = require('copy-webpack-plugin');
 
+/**
+ * One bundle per browser: `--env browser=firefox`, Chrome otherwise.
+ *
+ * @param {{ browser?: string }} env
+ * @returns {import('webpack').Configuration}
+ */
 module.exports = (env = {}) => {
   const browser = env.browser || 'chrome';
   const manifestFile = browser === 'firefox' ? 'manifest.firefox.json' : 'manifest.json';

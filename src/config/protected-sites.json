@@ -124,7 +124,16 @@
     {
       "id": "banks-iran",
       "reason": "bank site",
-      "hosts": ["bmi.ir", "bankmellat.ir", "banksepah.ir", "bsi.ir", "tejaratbank.ir", "bpi.ir", "sb24.ir", "bki.ir"]
+      "hosts": [
+        "bmi.ir",
+        "bankmellat.ir",
+        "banksepah.ir",
+        "bsi.ir",
+        "tejaratbank.ir",
+        "bpi.ir",
+        "sb24.ir",
+        "bki.ir"
+      ]
     },
     {
       "id": "brokers",

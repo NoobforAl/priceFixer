@@ -4,26 +4,29 @@
  * Bootstrapped by content.ts.
  */
 
-import { PricePatterns, PriceMatch } from '../pricing/pricePatterns';
-import { findShop, getPriceElements, Shop } from '../sites/shops';
+import { type PriceMatch, PricePatterns } from '../pricing/pricePatterns';
 import { normalizeDomain } from '../sites/domains';
+import { findShop, getPriceElements, type Shop } from '../sites/shops';
 import { detectPaymentPage, isBlockedSite, normalizeBlockedSites } from '../sites/siteGuard';
-import { CompiledRules, compileRules, normalizeRules } from './customRules';
+import { type CompiledRules, compileRules, normalizeRules } from './customRules';
 
 type DisplayMode = 'replace' | 'highlight';
 
-/**
- * One reversible DOM change. `inserted` are the nodes we put into the page,
- * `originals` are the nodes they replaced. Restoring puts `originals` back in
- * front of the first still-connected inserted node and removes `inserted`.
- */
 /** Where an original node lived, so it can go back to exactly that spot. */
 interface Placement {
   node: Node;
   parent: Node;
   next: Node | null;
+
+  /** What we put in its place; empty when the text was only cut out. */
+  pieces: Node[];
 }
 
+/**
+ * One reversible DOM change. `inserted` are the nodes we put into the page,
+ * `originals` are the nodes they replaced. Restoring puts `originals` back
+ * where they were and removes `inserted`.
+ */
 interface ProcessedRecord {
   originals: Placement[];
   inserted: Node[];
@@ -108,6 +111,9 @@ const SCAN_SLICE_MS = 12;
  */
 const PRUNE_EVERY_N_BATCHES = 10;
 
+/** Least time between two looks for a card form while the URL stays the same. */
+const PAYMENT_CHECK_MS = 1000;
+
 /** Recent changes kept for the popup's list; older ones add nothing but memory. */
 const MAX_TRACKED_CHANGES = 500;
 
@@ -128,8 +134,8 @@ const HIDDEN_INLINE_STYLE = /display\s*:\s*none|visibility\s*:\s*hidden|clip\s*:
 
 const requestIdle: (cb: () => void) => void =
   typeof requestIdleCallback === 'function'
-    ? cb => requestIdleCallback(() => cb(), { timeout: 100 })
-    : cb => setTimeout(cb, 0);
+    ? (cb) => requestIdleCallback(() => cb(), { timeout: 100 })
+    : (cb) => setTimeout(cb, 0);
 
 /** A text node and the part of it [from, to) covered by a price match. */
 interface CoveredNode {
@@ -174,6 +180,7 @@ export class PriceFixerContent {
   private paymentReason: string | null = null;
   private lastHref = '';
   private lastPaymentCheck = 0;
+  private paymentTimer: ReturnType<typeof setTimeout> | null = null;
   private mutationBatchesSincePrune = 0;
   private destroyed = false;
   private isProcessing = false;
@@ -191,6 +198,15 @@ export class PriceFixerContent {
   private stylesInjected = false;
   private tooltipBound = false;
 
+  /** storage.sync as last seen; changes are merged into it (setupStorageListener). */
+  private settings: Record<string, unknown> = {};
+
+  /** Undo steps for destroy(): listeners and styles. */
+  private cleanups: Array<() => void> = [];
+
+  /** Runs stats updates one after another; each is a read followed by a write. */
+  private statsQueue: Promise<void> = Promise.resolve();
+
   /** Known shop for this page (shops.json), or null */
   private shop: Shop | null = null;
   private touchedNodes = new WeakSet<Node>();
@@ -207,7 +223,7 @@ export class PriceFixerContent {
 
   constructor() {
     this.currentDomain = window.location.hostname.replace(/^www\./, '');
-    this.init();
+    void this.init();
   }
 
   /**
@@ -271,6 +287,43 @@ export class PriceFixerContent {
     return changed;
   }
 
+  /** Check again; when the verdict changed, update the page and return true. */
+  private refreshPaymentPage(): boolean {
+    if (!this.checkPaymentPage()) {
+      return false;
+    }
+
+    if (this.paymentPage) {
+      this.restoreOriginal();
+    } else {
+      this.reprocessPage();
+    }
+
+    return true;
+  }
+
+  /**
+   * Check once the throttle allows it. Without this, a card form that arrives
+   * just after a check goes unnoticed until the page happens to change again.
+   */
+  private schedulePaymentCheck(): void {
+    if (this.paymentTimer !== null) {
+      return;
+    }
+
+    const wait = PAYMENT_CHECK_MS - (Date.now() - this.lastPaymentCheck);
+
+    this.paymentTimer = setTimeout(
+      () => {
+        this.paymentTimer = null;
+        if (this.pauseOnPayment) {
+          this.refreshPaymentPage();
+        }
+      },
+      Math.max(0, wait),
+    );
+  }
+
   private async loadSettings(): Promise<void> {
     try {
       const api = getApi();
@@ -289,6 +342,7 @@ export class PriceFixerContent {
         'roundingStep',
       ]);
 
+      this.settings = result;
       this.applySettings(result);
       this.applyRules(result.customRules);
       this.sitePaused = await this.loadSitePaused();
@@ -301,13 +355,11 @@ export class PriceFixerContent {
    * Copy storage.sync values onto the instance. Per-site settings override
    * the global ones: the site's display mode replaces the global mode, and
    * a site rounding step (0 included) replaces the global step. Missing keys
-   * fall back to the defaults (enabled, pause on payment on).
+   * fall back to the defaults (enabled, highlight, pause on payment on).
    */
   private applySettings(result: Record<string, unknown>): void {
     this.globalEnabled = result.globalEnabled !== false;
-    if (result.displayMode === 'replace' || result.displayMode === 'highlight') {
-      this.displayMode = result.displayMode;
-    }
+    this.displayMode = result.displayMode === 'replace' ? 'replace' : 'highlight';
 
     const siteSettings = result.siteSettings as Record<string, SiteSettings> | undefined;
     const site = siteSettings?.[this.currentDomain];
@@ -337,9 +389,9 @@ export class PriceFixerContent {
    * (global or per-site), otherwise the default charm-price-only rule.
    */
   private roundPrice(value: number): number {
-    return this.roundingStep !== null
-      ? PricePatterns.roundToStep(value, this.roundingStep)
-      : PricePatterns.roundUpPrice(value);
+    return this.roundingStep === null
+      ? PricePatterns.roundUpPrice(value)
+      : PricePatterns.roundToStep(value, this.roundingStep);
   }
 
   /**
@@ -354,91 +406,111 @@ export class PriceFixerContent {
 
   /**
    * React to settings changed elsewhere (popup, options page, another tab).
-   * Only the changed keys arrive, so they are merged over the current
-   * values before applySettings runs. The page is rescanned or restored only
-   * when the enabled state or display mode actually changed; a change to the
-   * custom rules always rescans.
+   * Only the changed keys arrive, so they are merged into the last known
+   * storage values, not into the effective ones on the instance: those
+   * already mix in the site's overrides. The page is rescanned or restored
+   * only when something that affects it changed.
    */
   private setupStorageListener(): void {
-    const api = getApi();
+    const onChanged = getApi()?.storage?.onChanged;
 
-    if (!api?.storage?.onChanged) {
+    if (!onChanged) {
       return;
     }
 
-    api.storage.onChanged.addListener((changes, area) => {
+    const listener = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      area: string,
+    ): void => {
       if (area !== 'sync') {
         return;
       }
 
-      if (changes.customRules) {
-        this.applyRules(changes.customRules.newValue);
-        if (this.isEnabled) {
-          this.reprocessPage();
-        }
-      }
-
       const wasEnabled = this.isEnabled;
       const oldMode = this.displayMode;
-      const merged: Record<string, unknown> = {
-        globalEnabled: this.globalEnabled,
-        displayMode: this.displayMode,
-        siteSettings: { [this.currentDomain]: { enabled: this.siteEnabled } },
-        blockedSites: this.blockedSites,
-        pauseOnPayment: this.pauseOnPayment,
-        roundingStep: this.roundingStep,
-      };
+      const oldStep = this.roundingStep;
 
-      for (const key of Object.keys(changes)) {
-        merged[key] = changes[key].newValue;
+      for (const [key, { newValue }] of Object.entries(changes)) {
+        this.settings[key] = newValue;
       }
 
-      this.applySettings(merged);
-
-      if (this.isEnabled !== wasEnabled || this.displayMode !== oldMode) {
-        if (this.isEnabled) {
-          this.reprocessPage();
-        } else {
-          this.restoreOriginal();
-        }
+      this.applySettings(this.settings);
+      if (changes.customRules) {
+        this.applyRules(changes.customRules.newValue);
       }
-    });
+
+      if (changes.pauseOnPayment) {
+        // The page is not watched for payment forms while the guard is off
+        this.checkPaymentPage();
+      }
+
+      if (
+        changes.customRules ||
+        this.isEnabled !== wasEnabled ||
+        this.displayMode !== oldMode ||
+        this.roundingStep !== oldStep
+      ) {
+        this.refreshPage();
+      }
+    };
+
+    onChanged.addListener(listener);
+    this.cleanups.push(() => onChanged.removeListener(listener));
   }
 
   /**
    * Whether the user pressed Restore on this site earlier in the browser
    * session. The flag lives in storage.session (cleared when the browser
    * closes) so that every page of the site stays untouched until the user
-   * rescans or re-enables it. Any storage failure counts as "not paused".
+   * rescans or re-enables it. Content scripts may use that storage only once
+   * the background has opened it, and not in every browser; otherwise the
+   * background is asked. Any failure counts as "not paused".
    */
   private async loadSitePaused(): Promise<boolean> {
     try {
-      const session = getApi()?.storage?.session;
+      const paused = await this.readPausedSites();
 
-      if (!session) {
-        return false;
+      if (paused) {
+        return paused[this.currentDomain] === true;
       }
 
-      const result = await session.get(['pausedSites']);
-      const paused = (result.pausedSites || {}) as Record<string, boolean>;
+      const reply = await getApi()?.runtime.sendMessage({
+        action: 'getSitePaused',
+        domain: this.currentDomain,
+      });
 
-      return paused[this.currentDomain] === true;
+      return reply?.paused === true;
     } catch {
       return false;
+    }
+  }
+
+  /** storage.session.pausedSites, or null when this script may not read it. */
+  private async readPausedSites(): Promise<Record<string, boolean> | null> {
+    try {
+      const result = await getApi()?.storage.session?.get(['pausedSites']);
+
+      return result ? ((result.pausedSites || {}) as Record<string, boolean>) : null;
+    } catch {
+      return null;
     }
   }
 
   /** Add or remove this domain in storage.session.pausedSites (see loadSitePaused). */
   private async saveSitePaused(paused: boolean): Promise<void> {
     try {
-      const session = getApi()?.storage?.session;
+      const api = getApi();
+      const pausedSites = await this.readPausedSites();
 
-      if (!session) {
+      if (!pausedSites) {
+        await api?.runtime.sendMessage({
+          action: 'setSitePaused',
+          domain: this.currentDomain,
+          paused,
+        });
+
         return;
       }
-
-      const result = await session.get(['pausedSites']);
-      const pausedSites = (result.pausedSites || {}) as Record<string, boolean>;
 
       if (paused) {
         pausedSites[this.currentDomain] = true;
@@ -446,7 +518,7 @@ export class PriceFixerContent {
         delete pausedSites[this.currentDomain];
       }
 
-      await session.set({ pausedSites });
+      await api?.storage.session.set({ pausedSites });
     } catch {
       // Session storage not available
     }
@@ -454,10 +526,11 @@ export class PriceFixerContent {
 
   private setSitePaused(paused: boolean): void {
     this.sitePaused = paused;
-    this.saveSitePaused(paused);
+    void this.saveSitePaused(paused);
   }
 
   private async saveSetting(values: Record<string, unknown>): Promise<void> {
+    Object.assign(this.settings, values);
     try {
       await getApi()?.storage.sync.set(values);
     } catch {
@@ -470,6 +543,12 @@ export class PriceFixerContent {
    * (display mode, rounding step) as they are.
    */
   private async saveSiteSetting(enabled: boolean): Promise<void> {
+    const known = this.settings.siteSettings as Record<string, SiteSettings> | undefined;
+
+    this.settings.siteSettings = {
+      ...known,
+      [this.currentDomain]: { ...known?.[this.currentDomain], enabled },
+    };
     try {
       const api = getApi();
 
@@ -495,7 +574,7 @@ export class PriceFixerContent {
       return;
     }
 
-    const list = this.blockedSites.filter(site => site !== target);
+    const list = this.blockedSites.filter((site) => site !== target);
 
     if (blocked) {
       list.push(target);
@@ -503,7 +582,7 @@ export class PriceFixerContent {
 
     this.blockedSites = list;
     this.siteBlocked = isBlockedSite(window.location.hostname, list);
-    this.saveSetting({ blockedSites: list });
+    void this.saveSetting({ blockedSites: list });
   }
 
   /**
@@ -512,11 +591,13 @@ export class PriceFixerContent {
    * Amounts are summed as plain numbers across currencies and rounded to
    * cents, so the total is a rough indicator, not real money.
    */
-  private async saveStats(changes: PriceChange[]): Promise<void> {
-    if (changes.length === 0) {
-      return;
+  private saveStats(changes: PriceChange[]): void {
+    if (changes.length > 0) {
+      this.statsQueue = this.statsQueue.then(() => this.writeStats(changes));
     }
+  }
 
+  private async writeStats(changes: PriceChange[]): Promise<void> {
     try {
       const api = getApi();
 
@@ -533,9 +614,9 @@ export class PriceFixerContent {
       let hidden = 0;
 
       for (const change of changes) {
-        const diff = parseFloat(change.difference);
+        const diff = Number.parseFloat(change.difference);
 
-        if (!isNaN(diff)) {
+        if (!Number.isNaN(diff)) {
           hidden += diff;
         }
       }
@@ -634,6 +715,9 @@ export class PriceFixerContent {
 
       sheet.replaceSync(css);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      this.cleanups.push(() => {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+      });
 
       return;
     } catch {
@@ -644,6 +728,7 @@ export class PriceFixerContent {
 
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
+    this.cleanups.push(() => style.remove());
   }
 
   /**
@@ -658,24 +743,32 @@ export class PriceFixerContent {
 
     this.tooltipBound = true;
 
-    document.addEventListener('mouseover', event => {
+    const onMouseOver = (event: Event): void => {
       const target = event.target as Element | null;
       const wrapper = target?.closest?.(`.${HIGHLIGHT_CLASS}`) as HTMLElement | null;
 
       if (wrapper) {
         this.showTooltip(wrapper);
       }
-    });
-
-    document.addEventListener('mouseout', event => {
+    };
+    const onMouseOut = (event: Event): void => {
       const target = event.target as Element | null;
 
       if (target?.closest?.(`.${HIGHLIGHT_CLASS}`)) {
         this.hideTooltip();
       }
-    });
+    };
+    const onScroll = (): void => this.hideTooltip();
 
-    document.addEventListener('scroll', () => this.hideTooltip(), { passive: true, capture: true });
+    document.addEventListener('mouseover', onMouseOver);
+    document.addEventListener('mouseout', onMouseOut);
+    document.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    this.cleanups.push(() => {
+      document.removeEventListener('mouseover', onMouseOver);
+      document.removeEventListener('mouseout', onMouseOut);
+      document.removeEventListener('scroll', onScroll, { capture: true });
+      document.getElementById(TOOLTIP_ID)?.remove();
+    });
   }
 
   /**
@@ -685,7 +778,7 @@ export class PriceFixerContent {
   private getTooltip(): HTMLElement {
     let tip = document.getElementById(TOOLTIP_ID);
 
-    if (!tip || !tip.isConnected) {
+    if (!tip?.isConnected) {
       tip = document.createElement('div');
       tip.id = TOOLTIP_ID;
       tip.setAttribute('role', 'tooltip');
@@ -855,7 +948,7 @@ export class PriceFixerContent {
   private isOurs(node: Node): boolean {
     const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
 
-    return !!el?.closest?.(`.${HIGHLIGHT_CLASS}, [${UNIT_ATTR}], [data-pf-skip]`);
+    return Boolean(el?.closest?.(`.${HIGHLIGHT_CLASS}, [${UNIT_ATTR}], [data-pf-skip]`));
   }
 
   /** `contenteditable` on this element itself ("", "true", "plaintext-only"; not "false"). */
@@ -972,7 +1065,9 @@ export class PriceFixerContent {
    * next to an icon is a price on those pages.
    */
   private isIconPrice(el: Element, text: string): boolean {
-    return PricePatterns.isIconAmount(text, this.isRtlPage()) && !!el.querySelector('svg, img');
+    return (
+      PricePatterns.isIconAmount(text, this.isRtlPage()) && Boolean(el.querySelector('svg, img'))
+    );
   }
 
   /** Persian / Arabic page (by `lang` or `dir`), where bare icon prices are common. */
@@ -1142,11 +1237,11 @@ export class PriceFixerContent {
     if (completePrices > 0 && digitNodes > 1) {
       const cache = new Map<Element, boolean>();
 
-      hidden = all.filter(textNode => this.isVisuallyHidden(textNode, el, cache));
+      hidden = all.filter((textNode) => this.isVisuallyHidden(textNode, el, cache));
       if (hidden.length > 0) {
         const hiddenSet = new Set(hidden);
 
-        nodes = all.filter(textNode => !hiddenSet.has(textNode));
+        nodes = all.filter((textNode) => !hiddenSet.has(textNode));
         for (const node of hidden) {
           this.processTextNode(node, false);
         }
@@ -1210,7 +1305,7 @@ export class PriceFixerContent {
     // visible): treat the visible text as that price.
     if (matches.length === 0 && hidden.length > 0) {
       const hiddenMatches = PricePatterns.findPrices(
-        hidden.map(textNode => textNode.data).join(' ')
+        hidden.map((textNode) => textNode.data).join(' '),
       );
       const digits = (text: string): string => text.replace(/[^\d۰-۹٠-٩]/g, '');
 
@@ -1235,7 +1330,7 @@ export class PriceFixerContent {
 
     for (const match of matches) {
       const covered = spans.filter(
-        span => span.start < match.endIndex && span.end > match.startIndex
+        (span) => span.start < match.endIndex && span.end > match.startIndex,
       );
 
       if (covered.length === 0) {
@@ -1248,12 +1343,12 @@ export class PriceFixerContent {
       }
 
       this.processSplitPrice(
-        covered.map(span => ({
+        covered.map((span) => ({
           node: span.node,
           from: Math.max(0, match.startIndex - span.start),
           to: Math.min(span.node.data.length, match.endIndex - span.start),
         })),
-        match
+        match,
       );
     }
   }
@@ -1275,7 +1370,7 @@ export class PriceFixerContent {
       return;
     }
 
-    if (nodes.some(span => this.touchedNodes.has(span.node) || !span.node.isConnected)) {
+    if (nodes.some((span) => this.touchedNodes.has(span.node) || !span.node.isConnected)) {
       return;
     }
 
@@ -1285,15 +1380,17 @@ export class PriceFixerContent {
         ? this.createHighlight(match, newPriceText, roundedValue)
         : document.createTextNode(newPriceText);
 
-    const lca = this.commonAncestor(nodes.map(span => span.node));
+    const lca = this.commonAncestor(nodes.map((span) => span.node));
     const normalize = (text: string): string => text.replace(/[\s.,]/g, '');
 
     if (lca && normalize(lca.textContent || '') === normalize(match.originalText)) {
       // The element holds nothing but this price: swap its whole content so
       // the new text inherits the element's own styling (Amazon's symbol and
       // fraction spans are styled as superscripts — we must not land there).
-      const originals = Array.from(lca.childNodes).map(child => this.placementOf(child));
       const inserted = replacement();
+      const originals = Array.from(lca.childNodes).map((child) =>
+        this.placementOf(child, [inserted]),
+      );
 
       for (const { node } of originals) {
         lca.removeChild(node);
@@ -1318,7 +1415,7 @@ export class PriceFixerContent {
     const originals: Placement[] = [];
     const inserted: Node[] = [];
     const host =
-      nodes.find(covered => DIGIT.test(covered.node.data.slice(covered.from, covered.to))) ||
+      nodes.find((covered) => DIGIT.test(covered.node.data.slice(covered.from, covered.to))) ||
       nodes[0];
 
     for (const span of nodes) {
@@ -1343,7 +1440,7 @@ export class PriceFixerContent {
         pieces.push(document.createTextNode(node.data.slice(to)));
       }
 
-      originals.push(this.placementOf(node));
+      originals.push(this.placementOf(node, pieces));
       for (const piece of pieces) {
         parent.insertBefore(piece, node);
         inserted.push(piece);
@@ -1358,8 +1455,8 @@ export class PriceFixerContent {
   }
 
   /** Where a node sits now (parent and next sibling), so restore can put it back there. */
-  private placementOf(node: Node): Placement {
-    return { node, parent: node.parentNode as Node, next: node.nextSibling };
+  private placementOf(node: Node, pieces: Node[]): Placement {
+    return { node, parent: node.parentNode as Node, next: node.nextSibling, pieces };
   }
 
   /**
@@ -1372,7 +1469,7 @@ export class PriceFixerContent {
     while (ancestor) {
       const candidate = ancestor;
 
-      if (nodes.every(node => candidate.contains(node))) {
+      if (nodes.every((node) => candidate.contains(node))) {
         return candidate.nodeType === Node.ELEMENT_NODE ? (candidate as Element) : null;
       }
 
@@ -1410,7 +1507,7 @@ export class PriceFixerContent {
       }
     }
 
-    if (this.rules.excludePatterns.some(pattern => pattern.test(originalText))) {
+    if (this.rules.excludePatterns.some((pattern) => pattern.test(originalText))) {
       return false;
     }
 
@@ -1435,7 +1532,7 @@ export class PriceFixerContent {
   private processReplaceMode(
     node: Text,
     originalText: string,
-    priceMatches: PriceMatch[]
+    priceMatches: PriceMatch[],
   ): boolean {
     let modifiedText = originalText;
 
@@ -1475,7 +1572,7 @@ export class PriceFixerContent {
   private processHighlightMode(
     node: Text,
     originalText: string,
-    priceMatches: PriceMatch[]
+    priceMatches: PriceMatch[],
   ): boolean {
     const parent = node.parentNode;
 
@@ -1512,7 +1609,7 @@ export class PriceFixerContent {
       inserted.push(document.createTextNode(originalText.substring(lastIndex)));
     }
 
-    const placement = this.placementOf(node);
+    const placement = this.placementOf(node, inserted);
 
     for (const newNode of inserted) {
       parent.insertBefore(newNode, node);
@@ -1535,7 +1632,7 @@ export class PriceFixerContent {
   private createHighlight(
     match: PriceMatch,
     newPriceText: string,
-    roundedValue: number
+    roundedValue: number,
   ): HTMLElement {
     const diff = PricePatterns.priceDifference(match.value, roundedValue);
 
@@ -1580,9 +1677,55 @@ export class PriceFixerContent {
       return;
     }
 
-    this.records = this.records.filter(record =>
-      record.textNode ? record.textNode.isConnected : record.inserted.some(node => node.isConnected)
+    this.records = this.records.filter((record) =>
+      record.textNode
+        ? record.textNode.isConnected
+        : record.inserted.some((node) => node.isConnected),
     );
+  }
+
+  /**
+   * Forget replace-mode records of text nodes the site has rewritten since:
+   * the recorded text is out of date and restoring it would undo the site's
+   * own update.
+   */
+  private forgetRewrittenText(mutations: MutationRecord[]): void {
+    const rewritten = new Set<Node>();
+
+    for (const { type, target } of mutations) {
+      if (type === 'characterData' && this.touchedNodes.has(target)) {
+        rewritten.add(target);
+        this.touchedNodes.delete(target);
+      }
+    }
+
+    if (rewritten.size > 0) {
+      this.records = this.records.filter(
+        (record) => !record.textNode || !rewritten.has(record.textNode),
+      );
+    }
+  }
+
+  /**
+   * When the site re-rendered an element we had swapped as a unit, our
+   * content is gone: drop the marker, or the new price would be skipped as
+   * "ours" for good. Returns true when `node` was such an element.
+   */
+  private releaseReplacedUnit(node: Node): boolean {
+    if (node.nodeType !== Node.ELEMENT_NODE || !(node as Element).hasAttribute(UNIT_ATTR)) {
+      return false;
+    }
+
+    const record = this.records.find((candidate) => candidate.unitElement === node);
+
+    if (!record || record.inserted.some((inserted) => inserted.parentNode === node)) {
+      return false;
+    }
+
+    (node as Element).removeAttribute(UNIT_ATTR);
+    this.records = this.records.filter((candidate) => candidate !== record);
+
+    return true;
   }
 
   /**
@@ -1595,27 +1738,27 @@ export class PriceFixerContent {
    * takeRecords() drops the mutations our own edits caused.
    */
   private setupMutationObserver(): void {
-    this.observer = new MutationObserver(mutations => {
+    this.observer = new MutationObserver((mutations) => {
       if (this.isProcessing) {
         return;
       }
+
+      this.forgetRewrittenText(mutations);
 
       // A single-page checkout can turn the current page into a payment page
       // (new URL or a card form) without reloading. The DOM check is
       // throttled; a URL change is checked immediately.
       const navigated = window.location.href !== this.lastHref;
-      const due = !this.paymentPage && Date.now() - this.lastPaymentCheck > 1000;
 
-      if (this.pauseOnPayment && (navigated || due) && this.checkPaymentPage()) {
-        if (this.paymentPage) {
-          this.restoreOriginal();
-
-          return;
+      if (this.pauseOnPayment) {
+        if (navigated || Date.now() - this.lastPaymentCheck > PAYMENT_CHECK_MS) {
+          // Once paused, only a navigation lifts the pause
+          if ((navigated || !this.paymentPage) && this.refreshPaymentPage()) {
+            return;
+          }
+        } else if (!this.paymentPage) {
+          this.schedulePaymentCheck();
         }
-
-        this.reprocessPage();
-
-        return;
       }
 
       if (!this.isEnabled) {
@@ -1628,6 +1771,11 @@ export class PriceFixerContent {
       try {
         for (const mutation of mutations) {
           if (mutation.type === 'childList') {
+            if (this.releaseReplacedUnit(mutation.target)) {
+              this.scan(mutation.target);
+              continue;
+            }
+
             for (const node of Array.from(mutation.addedNodes)) {
               if (!this.isOurs(node)) {
                 this.scan(node);
@@ -1637,7 +1785,6 @@ export class PriceFixerContent {
             const target = mutation.target;
 
             if (target.nodeType === Node.TEXT_NODE && !this.isOurs(target)) {
-              this.touchedNodes.delete(target);
               this.processTextNode(target as Text);
             }
           }
@@ -1672,17 +1819,28 @@ export class PriceFixerContent {
    */
   private setupMessageListener(): void {
     if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-      chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      const { onMessage } = chrome.runtime;
+      const listener = (
+        message: unknown,
+        _sender: unknown,
+        sendResponse: (response: unknown) => void,
+      ): boolean => {
         this.handleMessage(message, sendResponse);
 
         return true;
-      });
+      };
+
+      onMessage.addListener(listener);
+      this.cleanups.push(() => onMessage.removeListener(listener));
     } else if (typeof browser !== 'undefined' && browser.runtime?.onMessage) {
-      browser.runtime.onMessage.addListener((message: unknown) => {
-        return new Promise(resolve => {
+      const { onMessage } = browser.runtime;
+      const listener = (message: unknown): Promise<unknown> =>
+        new Promise((resolve) => {
           this.handleMessage(message, resolve);
         });
-      });
+
+      onMessage.addListener(listener);
+      this.cleanups.push(() => onMessage.removeListener(listener));
     }
   }
 
@@ -1758,7 +1916,7 @@ export class PriceFixerContent {
         const mode: DisplayMode = message.mode === 'replace' ? 'replace' : 'highlight';
 
         this.displayMode = mode;
-        this.saveSetting({ displayMode: mode });
+        void this.saveSetting({ displayMode: mode });
         this.reprocessPage();
         sendResponse({ success: true, ...this.status() });
         break;
@@ -1768,16 +1926,12 @@ export class PriceFixerContent {
         const enabled = message.enabled !== false;
 
         this.siteEnabled = enabled;
-        this.saveSiteSetting(enabled);
+        void this.saveSiteSetting(enabled);
         if (enabled) {
           this.setSitePaused(false);
         }
 
-        if (this.isEnabled) {
-          this.reprocessPage();
-        } else {
-          this.restoreOriginal();
-        }
+        this.refreshPage();
 
         sendResponse({ success: true, ...this.status() });
         break;
@@ -1785,11 +1939,7 @@ export class PriceFixerContent {
 
       case 'setBlocked': {
         this.setBlocked(message.blocked === true, message.domain || this.currentDomain);
-        if (this.isEnabled) {
-          this.reprocessPage();
-        } else {
-          this.restoreOriginal();
-        }
+        this.refreshPage();
 
         sendResponse({ success: true, ...this.status() });
         break;
@@ -1797,20 +1947,16 @@ export class PriceFixerContent {
 
       case 'setPauseOnPayment': {
         this.pauseOnPayment = message.enabled !== false;
-        this.saveSetting({ pauseOnPayment: this.pauseOnPayment });
+        void this.saveSetting({ pauseOnPayment: this.pauseOnPayment });
         this.checkPaymentPage();
-        if (this.isEnabled) {
-          this.reprocessPage();
-        } else {
-          this.restoreOriginal();
-        }
+        this.refreshPage();
 
         sendResponse({ success: true, ...this.status() });
         break;
       }
 
       case 'getStats':
-        this.getStats().then(stats => sendResponse(stats));
+        void this.getStats().then(sendResponse);
         break;
 
       default:
@@ -1820,12 +1966,17 @@ export class PriceFixerContent {
 
   private setGlobalEnabled(enabled: boolean): void {
     this.globalEnabled = enabled;
-    this.saveSetting({ globalEnabled: enabled });
+    void this.saveSetting({ globalEnabled: enabled });
 
     if (enabled) {
       this.setSitePaused(false);
     }
 
+    this.refreshPage();
+  }
+
+  /** Bring the page in line with the switches: rescan it, or show the originals. */
+  private refreshPage(): void {
     if (this.isEnabled) {
       this.reprocessPage();
     } else {
@@ -1845,6 +1996,8 @@ export class PriceFixerContent {
 
   /**
    * Undo every change, newest first, touching only the nodes we inserted.
+   * When the site has already thrown our nodes away, so are the originals:
+   * putting them back would show an outdated price next to the current one.
    */
   public restoreOriginal(): void {
     this.cancelScan();
@@ -1859,9 +2012,18 @@ export class PriceFixerContent {
         continue;
       }
 
-      for (const { node, parent, next } of record.originals) {
-        if (parent.isConnected) {
-          parent.insertBefore(node, next && next.parentNode === parent ? next : null);
+      const live = record.inserted.some((node) => node.isConnected);
+
+      // Last one first, so that a neighbour from the same record is back in place
+      for (const { node, parent, next, pieces } of [...record.originals].reverse()) {
+        if (live && parent.isConnected) {
+          // The neighbour may be gone, or the site added siblings where there were none
+          const anchor =
+            next?.parentNode === parent
+              ? next
+              : pieces.find((piece) => piece.parentNode === parent);
+
+          parent.insertBefore(node, anchor ?? null);
         }
 
         this.touchedNodes.delete(node);
@@ -1881,8 +2043,9 @@ export class PriceFixerContent {
   }
 
   /**
-   * Shut down for good (called on `pagehide`, see content/index.ts): stop
-   * observing and put the page back as it was.
+   * Shut down for good (called on `pagehide`, or when a newer copy of the
+   * script takes over, see content/index.ts): stop observing and listening,
+   * and put the page back as it was.
    */
   public destroy(): void {
     this.destroyed = true;
@@ -1891,6 +2054,18 @@ export class PriceFixerContent {
       this.observer = null;
     }
 
+    if (this.paymentTimer !== null) {
+      clearTimeout(this.paymentTimer);
+      this.paymentTimer = null;
+    }
+
     this.restoreOriginal();
+    for (const cleanup of this.cleanups.splice(0)) {
+      try {
+        cleanup();
+      } catch {
+        // The extension was updated or removed: its APIs are gone
+      }
+    }
   }
 }

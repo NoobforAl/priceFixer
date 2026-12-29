@@ -1,7 +1,7 @@
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-const { exec } = require('child_process');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { exec } = require('node:child_process');
 
 const PORT = 3456;
 const HOST = '127.0.0.1';
@@ -10,6 +10,7 @@ const HOST = '127.0.0.1';
 const ROOT = path.join(__dirname, '..', 'tests', 'manual');
 const TEST_PAGE = path.join(ROOT, 'test-page.html');
 
+/** @type {Record<string, string>} */
 const MIME_TYPES = {
   '.html': 'text/html',
   '.css': 'text/css',
@@ -20,10 +21,11 @@ const MIME_TYPES = {
 };
 
 const server = http.createServer((req, res) => {
+  /** @type {string} */
   let urlPath;
 
   try {
-    urlPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    urlPath = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
   } catch {
     res.writeHead(400);
     res.end('Bad request');
@@ -56,6 +58,11 @@ const server = http.createServer((req, res) => {
   });
 });
 
+/**
+ * Open the default browser.
+ *
+ * @param {string} url
+ */
 function openBrowser(url) {
   const platform = process.platform;
   const cmd =
@@ -71,16 +78,16 @@ function openBrowser(url) {
 server.listen(PORT, HOST, () => {
   const url = `http://localhost:${PORT}`;
 
-  console.log(`\n  Price Fixer - Dev Test Server`);
-  console.log(`  ────────────────────────────`);
+  console.log('\n  Price Fixer - Dev Test Server');
+  console.log('  ────────────────────────────');
   console.log(`  Test page: ${url}`);
-  console.log(`  Press Ctrl+C to stop\n`);
-  console.log(`  Quick start:`);
-  console.log(`  1. Load the extension in your browser:`);
-  console.log(`     Chrome:  chrome://extensions → Load unpacked → dist/`);
-  console.log(`     Firefox: about:debugging → Load Temporary Add-on → dist-firefox/manifest.json`);
+  console.log('  Press Ctrl+C to stop\n');
+  console.log('  Quick start:');
+  console.log('  1. Load the extension in your browser:');
+  console.log('     Chrome:  chrome://extensions → Load unpacked → dist/');
+  console.log('     Firefox: about:debugging → Load Temporary Add-on → dist-firefox/manifest.json');
   console.log(`  2. Navigate to ${url}`);
-  console.log(`  3. Verify prices are detected and rounded\n`);
+  console.log('  3. Verify prices are detected and rounded\n');
 
   if (!process.argv.includes('--no-open')) {
     openBrowser(url);

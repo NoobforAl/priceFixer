@@ -1,0 +1,117 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "ignoreUnknown": true,
+    "includes": [
+      "**",
+      "!!**/node_modules",
+      "!!**/dist",
+      "!!**/dist-firefox",
+      "!!**/build",
+      "!!**/coverage",
+      "!!.claude",
+      "!package-lock.json",
+      "!**/*.html",
+      "!icons"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineEnding": "lf",
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        "noUnusedVariables": "error",
+        "noUnusedImports": "error",
+        "noUnusedFunctionParameters": "error",
+        "noUnusedPrivateClassMembers": "error"
+      },
+      "suspicious": {
+        "noExplicitAny": "error",
+        "noConsole": "error",
+        "noEvolvingTypes": "error",
+        "noConstantBinaryExpressions": "error",
+        "noDeprecatedImports": "error",
+        "noUnusedExpressions": "error",
+        "noShadow": "error",
+        "noReturnAssign": "error"
+      },
+      "nursery": {
+        "noFloatingPromises": "error",
+        "noMisusedPromises": "error",
+        "useExhaustiveSwitchCases": "error"
+      },
+      "complexity": {
+        "useMathMinMax": "off",
+        "useOptionalChain": "error",
+        "noUselessStringConcat": "error",
+        "noUselessUndefinedInitialization": "error",
+        "noUselessCatch": "error",
+        "noUselessCatchBinding": "error",
+        "noImplicitCoercions": "error",
+        "noUselessUndefined": { "level": "error", "fix": "safe" }
+      },
+      "performance": { "noAccumulatingSpread": "error" },
+      "style": {
+        "noNonNullAssertion": "error",
+        "useBlockStatements": { "level": "error", "fix": "safe" },
+        "noUselessElse": "error",
+        "useCollapsedElseIf": "error",
+        "useCollapsedIf": "error",
+        "noNegationElse": "error",
+        "noTernary": "off",
+        "noNestedTernary": "off",
+        "useNamedCaptureGroup": "off",
+        "useExplicitLengthCheck": "error",
+        "useConst": "error",
+        "noParameterAssign": "error",
+        "useTemplate": "error",
+        "useImportType": "error",
+        "useExportType": "error",
+        "useNodejsImportProtocol": "error",
+        "useForOf": "error",
+        "noYodaExpression": "error",
+        "useDefaultParameterLast": "error",
+        "useShorthandFunctionType": "error",
+        "useAsConstAssertion": "error",
+        "useThrowOnlyError": "error",
+        "useUnifiedTypeSignatures": "error",
+        "useSingleVarDeclarator": "error",
+        "noInferrableTypes": { "level": "error", "fix": "safe" },
+        "noUnusedTemplateLiteral": { "level": "error", "fix": "safe" },
+        "useNumberNamespace": { "level": "error", "fix": "safe" }
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["scripts/**", "tests/bench/**"],
+      "linter": { "rules": { "suspicious": { "noConsole": "off" } } }
+    },
+    {
+      "includes": ["tests/**"],
+      "linter": { "rules": { "style": { "noNonNullAssertion": "off" } } }
+    },
+    {
+      "includes": ["src/pricing/pricePatterns.ts"],
+      "linter": {
+        "rules": { "complexity": { "noStaticOnlyClass": "off", "noThisInStatic": "off" } }
+      }
+    },
+    {
+      "includes": ["ui.css"],
+      "linter": { "rules": { "complexity": { "noImportantStyles": "off" } } }
+    }
+  ],
+  "javascript": {
+    "formatter": { "quoteStyle": "single", "trailingCommas": "all" }
+  },
+  "markdown": { "formatter": { "enabled": false } }
+}

@@ -6,7 +6,7 @@ prices on web pages and shows them rounded up: **$5.99 is $6, not $5.**
 ## Rules for working in this repo
 
 1. **Run tasks through `make`, never by hand.** Don't type `npm run …`, `npx …`,
-   `jest`, `eslint`, `tsc`, `webpack` or `web-ext` directly. Each task has a
+   `jest`, `biome`, `tsc`, `webpack` or `web-ext` directly. Each task has a
    target (`make help` lists them), and the targets chain the steps the raw
    commands skip (e.g. `make firefox` builds first; `make check` runs everything
    CI runs). If something you need has no target, add one to the `Makefile` (and
@@ -65,9 +65,15 @@ manifest.json / manifest.firefox.json       Chrome / Firefox manifests
 - **Highlight mode keeps `textContent` = the honest price**, so site scripts
   that parse prices keep working. The listed price lives in `data-pf-original`.
 - **Shadow DOM is not scanned** (known limitation, documented by a test).
-- **ESLint layout rules** (braces always, blank line after blocks / declarations
-  / before `return`) sit _after_ `eslint-config-prettier` in `eslint.config.js`,
-  because it turns `curly` off.
+- **Biome's "unsafe" fixes can break the browser build.** It turns
+  `typeof chrome !== 'undefined' && chrome.x` into `chrome?.x`, which throws
+  when the global doesn't exist. Read the diff after `--unsafe`.
+- **Plain JS is typed with JSDoc** (`popup.js`, `options.js`, `ui-common.js`,
+  `scripts/`), checked by `make type-check`. Look elements up with
+  `byId('id', HTMLInputElement)`.
+- **content.js can be injected into a tab that already runs it.** The newest
+  copy destroys the older one (`content/index.ts`), so anything registered
+  outside the DOM needs an entry in `cleanups`.
 - **Firefox MV3** doesn't grant host permissions until the user allows the site;
   the popup's "Enable on this site" does that.
 

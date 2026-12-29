@@ -3,10 +3,29 @@
  *
  * Everything here reads and writes extension storage directly: the content
  * script in every open tab listens to `storage.onChanged` and re-applies the
- * settings, so no tab messaging is needed. `api` and `normalizeDomain` come
- * from ui-common.js.
+ * settings, so no tab messaging is needed. `api`, `byId` and the
+ * other helpers come from ui-common.js.
  */
 
+/**
+ * Per-site settings, as stored in `storage.sync.siteSettings[domain]`.
+ * @typedef {{ enabled?: boolean, roundingStep?: number }} SiteSettings
+ */
+
+/**
+ * Everything kept in `storage.sync`; a missing key means its default.
+ * @typedef {object} Settings
+ * @property {boolean} [globalEnabled]
+ * @property {'highlight' | 'replace'} [displayMode]
+ * @property {Record<string, SiteSettings>} [siteSettings]
+ * @property {Partial<CustomRules>} [customRules]
+ * @property {string[]} [blockedSites]
+ * @property {boolean} [pauseOnPayment]
+ * @property {ThemePreference} [theme]
+ * @property {number} [roundingStep]
+ */
+
+/** @type {(keyof Settings)[]} */
 const SYNC_KEYS = [
   'globalEnabled',
   'displayMode',
@@ -20,33 +39,39 @@ const SYNC_KEYS = [
 
 class OptionsController {
   constructor() {
+    /** @type {Settings} */
     this.settings = {};
 
-    /** Draft per-site selector text keyed by domain (unsaved edits). */
+    /** @type {Record<string, string>} Draft selector text by domain (unsaved edits). */
     this.siteSelectors = {};
     this.currentRuleSite = '';
     this.rulesDirty = false;
-    this.toastTimer = null;
-    this.init();
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    this.toastTimer = undefined;
+    void this.init();
   }
 
+  /** Load the settings, draw them and keep them current. */
   async init() {
     this.bindEvents();
     this.showVersion();
     this.trackSections();
     await this.load();
     this.render();
-    this.renderStats();
     this.listenForChanges();
+    await this.renderStats();
   }
 
+  /** Wire every control of options.html. */
   bindEvents() {
-    const on = (id, handler) => document.getElementById(id).addEventListener('click', handler);
+    /** @type {(id: string, handler: () => unknown) => void} */
+    const on = (id, handler) => byId(id).addEventListener('click', () => void handler());
+    /** @type {(id: string, handler: () => unknown) => void} */
     const onEnter = (id, handler) =>
-      document.getElementById(id).addEventListener('keydown', e => {
+      byId(id).addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          handler();
+          void handler();
         }
       });
 
@@ -54,15 +79,15 @@ class OptionsController {
     on('modeHighlight', () => this.save({ displayMode: 'highlight' }));
     on('modeReplace', () => this.save({ displayMode: 'replace' }));
     on('paymentSwitch', () =>
-      this.save({ pauseOnPayment: this.settings.pauseOnPayment === false })
+      this.save({ pauseOnPayment: this.settings.pauseOnPayment === false }),
     );
     on('themeSystem', () => this.save({ theme: 'system' }));
     on('themeLight', () => this.save({ theme: 'light' }));
     on('themeDark', () => this.save({ theme: 'dark' }));
 
-    document
-      .getElementById('roundingStepInput')
-      .addEventListener('change', e => this.setRoundingStep(e.target.value));
+    const stepInput = byId('roundingStepInput', HTMLInputElement);
+
+    stepInput.addEventListener('change', () => void this.setRoundingStep(stepInput.value));
     on('roundingSiteAddBtn', () => this.addRoundingSiteFromInput());
     onEnter('roundingSiteStepInput', () => this.addRoundingSiteFromInput());
 
@@ -73,11 +98,11 @@ class OptionsController {
 
     on('ruleSiteAddBtn', () => this.addRuleSiteFromInput());
     onEnter('ruleSiteInput', () => this.addRuleSiteFromInput());
-    document.getElementById('ruleSiteSelect').addEventListener('change', e => {
-      this.selectRuleSite(e.target.value);
-    });
+    const siteSelect = byId('ruleSiteSelect', HTMLSelectElement);
+
+    siteSelect.addEventListener('change', () => this.selectRuleSite(siteSelect.value));
     for (const id of ['ruleSelectorsAll', 'ruleSelectors', 'ruleExclude', 'ruleExtra']) {
-      document.getElementById(id).addEventListener('input', () => this.markRulesDirty(true));
+      byId(id).addEventListener('input', () => this.markRulesDirty(true));
     }
 
     on('rulesSave', () => this.saveRules());
@@ -89,7 +114,9 @@ class OptionsController {
   /** Highlight the section nav entry for the section in view. */
   trackSections() {
     const links = [...document.querySelectorAll('#toc a')];
-    const sections = links.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+    const sections = links
+      .map((a) => document.querySelector(a.getAttribute('href') ?? ''))
+      .filter((section) => section !== null);
 
     if (!('IntersectionObserver' in window) || sections.length === 0) {
       return;
@@ -97,14 +124,14 @@ class OptionsController {
 
     const visible = new Set();
     const update = () => {
-      const first = sections.find(s => visible.has(s)) || sections[0];
+      const first = sections.find((s) => visible.has(s)) || sections[0];
 
       for (const a of links) {
         a.classList.toggle('active', a.getAttribute('href') === `#${first.id}`);
       }
     };
     const observer = new IntersectionObserver(
-      entries => {
+      (entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting) {
             visible.add(entry.target);
@@ -115,23 +142,28 @@ class OptionsController {
 
         update();
       },
-      { rootMargin: '-10% 0px -60% 0px' }
+      { rootMargin: '-10% 0px -60% 0px' },
     );
 
-    sections.forEach(s => observer.observe(s));
+    for (const section of sections) {
+      observer.observe(section);
+    }
+
     update();
   }
 
+  /** Name and version from the manifest, in the footer. */
   showVersion() {
     try {
       const { name, version } = api.runtime.getManifest();
 
-      document.getElementById('footer').textContent = `${name} ${version}`;
+      byId('footer').textContent = `${name} ${version}`;
     } catch {
       // keep the static footer
     }
   }
 
+  /** Read the settings and rebuild the per-site selector drafts. */
   async load() {
     try {
       this.settings = (await api.storage.sync.get(SYNC_KEYS)) || {};
@@ -139,10 +171,11 @@ class OptionsController {
       this.settings = {};
     }
 
-    this.siteSelectors = { ...this.rules().excludeSelectors };
-    delete this.siteSelectors['*'];
-    for (const domain of Object.keys(this.siteSelectors)) {
-      this.siteSelectors[domain] = this.siteSelectors[domain].join('\n');
+    this.siteSelectors = {};
+    for (const [domain, list] of Object.entries(this.rules().excludeSelectors)) {
+      if (domain !== '*') {
+        this.siteSelectors[domain] = list.join('\n');
+      }
     }
 
     if (!(this.currentRuleSite in this.siteSelectors)) {
@@ -150,7 +183,11 @@ class OptionsController {
     }
   }
 
-  /** Persist `values` to sync storage and reflect them in the UI. */
+  /**
+   * Persist `values` to sync storage and reflect them in the UI.
+   *
+   * @param {Partial<Settings>} values
+   */
   async save(values) {
     Object.assign(this.settings, values);
     this.render();
@@ -162,14 +199,15 @@ class OptionsController {
     }
   }
 
+  /** Follow changes made in the popup, on a page or in another browser. */
   listenForChanges() {
-    if (!api.storage || !api.storage.onChanged) {
+    if (!api.storage?.onChanged) {
       return;
     }
 
     api.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && changes.stats) {
-        this.renderStats();
+        void this.renderStats();
 
         return;
       }
@@ -178,22 +216,19 @@ class OptionsController {
         return;
       }
 
-      let touched = false;
+      const keys = SYNC_KEYS.filter((key) => key in changes);
 
-      for (const key of SYNC_KEYS) {
-        if (key in changes) {
-          this.settings[key] = changes[key].newValue;
-          touched = true;
-        }
+      for (const key of keys) {
+        Object.assign(this.settings, { [key]: changes[key].newValue });
       }
 
-      if (!touched) {
+      if (keys.length === 0) {
         return;
       }
 
       if (changes.customRules && !this.rulesDirty) {
         // Another page changed the rules and we have no unsaved edits: reload the drafts
-        this.load().then(() => this.render());
+        void this.load().then(() => this.render());
 
         return;
       }
@@ -202,25 +237,33 @@ class OptionsController {
     });
   }
 
+  /** @returns {string[]} */
   blockedSites() {
     const list = this.settings.blockedSites;
 
-    return Array.isArray(list) ? list.filter(d => typeof d === 'string') : [];
+    return Array.isArray(list) ? list.filter((d) => typeof d === 'string') : [];
   }
 
+  /** @returns {Record<string, SiteSettings>} */
   siteSettings() {
     const s = this.settings.siteSettings;
 
     return s && typeof s === 'object' ? s : {};
   }
 
+  /**
+   * The stored rules with every field present and well-formed.
+   *
+   * @returns {CustomRules}
+   */
   rules() {
     const r = this.settings.customRules || {};
+    /** @type {Record<string, string[]>} */
     const selectors = {};
 
     for (const [domain, list] of Object.entries(r.excludeSelectors || {})) {
       if (Array.isArray(list)) {
-        selectors[domain] = list.filter(s => typeof s === 'string');
+        selectors[domain] = list.filter((s) => typeof s === 'string');
       }
     }
 
@@ -231,8 +274,9 @@ class OptionsController {
     };
   }
 
+  /** Block the domain typed into the field. */
   addBlockedFromInput() {
-    const input = document.getElementById('blockInput');
+    const input = byId('blockInput', HTMLInputElement);
     const domain = normalizeDomain(input.value);
 
     if (!domain) {
@@ -242,11 +286,15 @@ class OptionsController {
     }
 
     input.value = '';
-    this.setBlocked(domain, true);
+    void this.setBlocked(domain, true);
   }
 
+  /**
+   * @param {string} domain
+   * @param {boolean} blocked
+   */
   setBlocked(domain, blocked) {
-    const list = this.blockedSites().filter(d => d !== domain);
+    const list = this.blockedSites().filter((d) => d !== domain);
 
     if (blocked) {
       list.push(domain);
@@ -255,23 +303,25 @@ class OptionsController {
     return this.save({ blockedSites: list });
   }
 
+  /** Draw the blocklist. */
   renderBlockedSites() {
     const list = this.blockedSites();
-    const container = document.getElementById('blockList');
+    const container = byId('blockList');
 
     container.textContent = '';
-    document.getElementById('blockEmpty').hidden = list.length > 0;
+    byId('blockEmpty').hidden = list.length > 0;
     for (const domain of [...list].sort()) {
       const remove = this.linkButton('Remove', `Unblock ${domain}`, () =>
-        this.setBlocked(domain, false)
+        this.setBlocked(domain, false),
       );
 
       container.appendChild(this.listItem(domain, [remove]));
     }
   }
 
+  /** Switch the extension off on the domain typed into the field. */
   addSiteFromInput() {
-    const input = document.getElementById('siteInput');
+    const input = byId('siteInput', HTMLInputElement);
     const domain = normalizeDomain(input.value);
 
     if (!domain) {
@@ -281,9 +331,13 @@ class OptionsController {
     }
 
     input.value = '';
-    this.setSiteEnabled(domain, false);
+    void this.setSiteEnabled(domain, false);
   }
 
+  /**
+   * @param {string} domain
+   * @param {boolean} enabled
+   */
   setSiteEnabled(domain, enabled) {
     const siteSettings = { ...this.siteSettings() };
 
@@ -292,6 +346,11 @@ class OptionsController {
     return this.save({ siteSettings });
   }
 
+  /**
+   * Forget everything set for a site, its rounding step included.
+   *
+   * @param {string} domain
+   */
   removeSite(domain) {
     const siteSettings = { ...this.siteSettings() };
 
@@ -300,15 +359,16 @@ class OptionsController {
     return this.save({ siteSettings });
   }
 
+  /** Draw the per-site switches. */
   renderSites() {
     const sites = this.siteSettings();
     const domains = Object.keys(sites).sort();
-    const container = document.getElementById('siteList');
+    const container = byId('siteList');
 
     container.textContent = '';
-    document.getElementById('siteEmpty').hidden = domains.length > 0;
+    byId('siteEmpty').hidden = domains.length > 0;
     for (const domain of domains) {
-      const enabled = !sites[domain] || sites[domain].enabled !== false;
+      const enabled = sites[domain]?.enabled !== false;
       const state = document.createElement('span');
 
       state.className = 'state';
@@ -321,18 +381,22 @@ class OptionsController {
       toggle.setAttribute('aria-label', `Enable on ${domain}`);
       toggle.addEventListener('click', () => this.setSiteEnabled(domain, !enabled));
       const remove = this.linkButton('Remove', `Remove settings for ${domain}`, () =>
-        this.removeSite(domain)
+        this.removeSite(domain),
       );
 
       container.appendChild(this.listItem(domain, [state, toggle, remove]));
     }
   }
 
-  /** Save the global rounding step, or clear it to fall back to charm-only rounding. */
+  /**
+   * Save the global rounding step, or clear it to fall back to charm-only rounding.
+   *
+   * @param {string} rawValue
+   */
   async setRoundingStep(rawValue) {
-    const value = parseFloat(rawValue);
+    const value = Number.parseFloat(rawValue);
 
-    if (rawValue === '' || isNaN(value) || value <= 0) {
+    if (rawValue === '' || Number.isNaN(value) || value <= 0) {
       delete this.settings.roundingStep;
       this.render();
       try {
@@ -348,9 +412,10 @@ class OptionsController {
     await this.save({ roundingStep: value });
   }
 
+  /** Save the domain and step typed into the per-site rounding fields. */
   addRoundingSiteFromInput() {
-    const domainInput = document.getElementById('roundingSiteInput');
-    const stepInput = document.getElementById('roundingSiteStepInput');
+    const domainInput = byId('roundingSiteInput', HTMLInputElement);
+    const stepInput = byId('roundingSiteStepInput', HTMLInputElement);
     const domain = normalizeDomain(domainInput.value);
 
     if (!domain) {
@@ -359,20 +424,25 @@ class OptionsController {
       return;
     }
 
-    const value = parseFloat(stepInput.value);
+    const value = Number.parseFloat(stepInput.value);
 
     domainInput.value = '';
     stepInput.value = '';
-    this.setSiteRoundingStep(domain, isNaN(value) ? '' : String(value));
+    void this.setSiteRoundingStep(domain, Number.isNaN(value) ? '' : String(value));
   }
 
-  /** Set (or, with an empty/non-positive value, clear) a per-site rounding step override. */
+  /**
+   * Set (or, with an empty/non-positive value, clear) a per-site rounding step override.
+   *
+   * @param {string} domain
+   * @param {string} rawValue
+   */
   setSiteRoundingStep(domain, rawValue) {
-    const value = parseFloat(rawValue);
+    const value = Number.parseFloat(rawValue);
     const siteSettings = { ...this.siteSettings() };
     const entry = { ...(siteSettings[domain] || {}) };
 
-    if (rawValue === '' || isNaN(value) || value < 0) {
+    if (rawValue === '' || Number.isNaN(value) || value < 0) {
       delete entry.roundingStep;
     } else {
       entry.roundingStep = value;
@@ -387,15 +457,16 @@ class OptionsController {
     return this.save({ siteSettings });
   }
 
+  /** Draw the per-site rounding steps. */
   renderRoundingSites() {
     const sites = this.siteSettings();
     const domains = Object.keys(sites)
-      .filter(d => typeof sites[d].roundingStep === 'number')
+      .filter((d) => typeof sites[d].roundingStep === 'number')
       .sort();
-    const container = document.getElementById('roundingSiteList');
+    const container = byId('roundingSiteList');
 
     container.textContent = '';
-    document.getElementById('roundingSiteEmpty').hidden = domains.length > 0;
+    byId('roundingSiteEmpty').hidden = domains.length > 0;
     for (const domain of domains) {
       const step = sites[domain].roundingStep;
       const value = document.createElement('span');
@@ -403,33 +474,36 @@ class OptionsController {
       value.className = 'row-sub';
       value.textContent = step === 0 ? 'default (forced)' : `step ${step}`;
       const remove = this.linkButton('Remove', `Remove rounding override for ${domain}`, () =>
-        this.setSiteRoundingStep(domain, '')
+        this.setSiteRoundingStep(domain, ''),
       );
 
       container.appendChild(this.listItem(domain, [value, remove]));
     }
   }
 
+  /** @param {boolean} dirty whether the rule fields hold unsaved edits */
   markRulesDirty(dirty) {
     this.rulesDirty = dirty;
-    document.getElementById('rulesDirty').hidden = !dirty;
+    byId('rulesDirty').hidden = !dirty;
   }
 
   /** Keep the textarea for the selected site in the draft map. */
   stashCurrentSiteSelectors() {
     if (this.currentRuleSite) {
-      this.siteSelectors[this.currentRuleSite] = document.getElementById('ruleSelectors').value;
+      this.siteSelectors[this.currentRuleSite] = byId('ruleSelectors', HTMLTextAreaElement).value;
     }
   }
 
+  /** @param {string} domain */
   selectRuleSite(domain) {
     this.stashCurrentSiteSelectors();
     this.currentRuleSite = domain;
     this.renderRuleSitePicker();
   }
 
+  /** Start a selector list for the domain typed into the field. */
   addRuleSiteFromInput() {
-    const input = document.getElementById('ruleSiteInput');
+    const input = byId('ruleSiteInput', HTMLInputElement);
     const domain = normalizeDomain(input.value);
 
     if (!domain) {
@@ -446,12 +520,13 @@ class OptionsController {
 
     this.currentRuleSite = domain;
     this.renderRuleSitePicker();
-    document.getElementById('ruleSelectors').focus();
+    byId('ruleSelectors').focus();
   }
 
+  /** Draw the site menu and the selectors of the chosen site. */
   renderRuleSitePicker() {
-    const select = document.getElementById('ruleSiteSelect');
-    const textarea = document.getElementById('ruleSelectors');
+    const select = byId('ruleSiteSelect', HTMLSelectElement);
+    const textarea = byId('ruleSelectors', HTMLTextAreaElement);
 
     select.textContent = '';
     const domains = Object.keys(this.siteSelectors).sort();
@@ -478,99 +553,110 @@ class OptionsController {
     textarea.value = this.currentRuleSite ? this.siteSelectors[this.currentRuleSite] || '' : '';
   }
 
+  /** Fill the rule fields from the settings, dropping unsaved edits. */
   renderRules() {
     const rules = this.rules();
 
-    document.getElementById('ruleSelectorsAll').value = (rules.excludeSelectors['*'] || []).join(
-      '\n'
+    byId('ruleSelectorsAll', HTMLTextAreaElement).value = (rules.excludeSelectors['*'] || []).join(
+      '\n',
     );
-    document.getElementById('ruleExclude').value = rules.excludePatterns.join('\n');
-    document.getElementById('ruleExtra').value = rules.extraPatterns.join('\n');
+    byId('ruleExclude', HTMLTextAreaElement).value = rules.excludePatterns.join('\n');
+    byId('ruleExtra', HTMLTextAreaElement).value = rules.extraPatterns.join('\n');
     this.renderRuleSitePicker();
     this.markRulesDirty(false);
   }
 
-  /** Same checks as customRules.ts, so problems show up before the page is left. */
+  /**
+   * Same checks as customRules.ts, so problems show up before the page is left.
+   *
+   * @param {CustomRules} rules
+   * @returns {string[]} one message per invalid entry
+   */
   validateRules(rules) {
+    /** @type {string[]} */
     const errors = [];
-    const checkSelector = selector => {
+    /** @type {(selector: string) => void} */
+    const checkSelector = (selector) => {
       try {
         document.querySelector(selector);
       } catch {
         errors.push(`${selector}: invalid selector`);
       }
     };
+    /** @type {(source: string, flags: string) => void} */
     const checkRegex = (source, flags) => {
       try {
         new RegExp(source, flags);
       } catch (e) {
-        errors.push(`${source}: ${e.message}`);
+        errors.push(`${source}: ${/** @type {Error} */ (e).message}`);
       }
     };
 
     for (const list of Object.values(rules.excludeSelectors)) {
-      list.forEach(checkSelector);
+      for (const selector of list) {
+        checkSelector(selector);
+      }
     }
 
-    rules.excludePatterns.forEach(p => checkRegex(p, 'iu'));
+    for (const source of rules.excludePatterns) {
+      checkRegex(source, 'iu');
+    }
+
     for (const source of rules.extraPatterns) {
-      if (!source.includes('(?<amount>')) {
-        errors.push(`${source}: needs an (?<amount>…) group`);
-      } else {
+      if (source.includes('(?<amount>')) {
         checkRegex(source, 'giu');
+      } else {
+        errors.push(`${source}: needs an (?<amount>…) group`);
       }
     }
 
     return errors;
   }
 
+  /** Save the rule fields; invalid entries are saved too, and listed as ignored. */
   async saveRules() {
-    const lines = text =>
-      String(text)
-        .split('\n')
-        .map(l => l.trim())
-        .filter(Boolean);
-
     this.stashCurrentSiteSelectors();
 
+    /** @type {Record<string, string[]>} */
     const excludeSelectors = {};
-    const allLines = lines(document.getElementById('ruleSelectorsAll').value);
+    const allLines = textLines(byId('ruleSelectorsAll', HTMLTextAreaElement).value);
 
-    if (allLines.length) {
+    if (allLines.length > 0) {
       excludeSelectors['*'] = allLines;
     }
 
     for (const [domain, text] of Object.entries(this.siteSelectors)) {
-      const siteLines = lines(text);
+      const siteLines = textLines(text);
 
-      if (siteLines.length) {
+      if (siteLines.length > 0) {
         excludeSelectors[domain] = siteLines;
       }
     }
 
     const customRules = {
       excludeSelectors,
-      excludePatterns: lines(document.getElementById('ruleExclude').value),
-      extraPatterns: lines(document.getElementById('ruleExtra').value),
+      excludePatterns: textLines(byId('ruleExclude', HTMLTextAreaElement).value),
+      extraPatterns: textLines(byId('ruleExtra', HTMLTextAreaElement).value),
     };
 
     const errors = this.validateRules(customRules);
 
-    document.getElementById('rulesErrors').textContent = errors.length
-      ? `Ignored (invalid):\n${errors.join('\n')}`
-      : '';
+    byId('rulesErrors').textContent =
+      errors.length > 0 ? `Ignored (invalid):\n${errors.join('\n')}` : '';
 
     this.settings.customRules = customRules;
     try {
       await api.storage.sync.set({ customRules });
       this.markRulesDirty(false);
-      this.toast(errors.length ? 'Saved (some entries ignored)' : 'Rules saved');
+      this.toast(errors.length > 0 ? 'Saved (some entries ignored)' : 'Rules saved');
     } catch {
       this.toast('Could not save — storage unavailable');
     }
   }
 
+  /** Show the lifetime totals. */
   async renderStats() {
+    /** @type {Stats} */
     let stats = {};
 
     try {
@@ -579,10 +665,11 @@ class OptionsController {
       // Stats not available
     }
 
-    document.getElementById('totalRounded').textContent = stats.totalPricesRounded || 0;
-    document.getElementById('hiddenAmount').textContent = (stats.totalHiddenAmount || 0).toFixed(2);
+    byId('totalRounded').textContent = String(stats.totalPricesRounded || 0);
+    byId('hiddenAmount').textContent = (stats.totalHiddenAmount || 0).toFixed(2);
   }
 
+  /** Clear the lifetime totals. */
   async resetStats() {
     try {
       await api.storage.local.remove(['stats']);
@@ -591,9 +678,10 @@ class OptionsController {
       this.toast('Could not reset statistics');
     }
 
-    this.renderStats();
+    await this.renderStats();
   }
 
+  /** After a confirmation, return every setting to its default. */
   async resetAll() {
     if (!window.confirm('Reset every Price Fixer setting to its default?')) {
       return;
@@ -606,25 +694,26 @@ class OptionsController {
       this.toast('Could not reset settings');
     }
 
+    // Unsaved rule edits go too, or render() would keep them in the fields
+    this.markRulesDirty(false);
     this.currentRuleSite = '';
     await this.load();
     this.render();
   }
 
+  /** Draw everything from `this.settings`. */
   render() {
     const s = this.settings;
     const globalEnabled = s.globalEnabled !== false;
 
     this.setSwitch('globalSwitch', globalEnabled);
-    document.getElementById('globalSub').textContent = globalEnabled
-      ? 'On everywhere'
-      : 'Off everywhere';
+    byId('globalSub').textContent = globalEnabled ? 'On everywhere' : 'Off everywhere';
 
     const highlight = s.displayMode !== 'replace';
 
     this.setRadio('modeHighlight', highlight);
     this.setRadio('modeReplace', !highlight);
-    document.getElementById('modeHint').textContent = highlight
+    byId('modeHint').textContent = highlight
       ? 'Highlights the real price; hover it to see the listed one.'
       : 'Silently swaps listed prices for the real ones.';
 
@@ -639,10 +728,10 @@ class OptionsController {
     this.renderBlockedSites();
     this.renderSites();
 
-    const roundingStepInput = document.getElementById('roundingStepInput');
+    const roundingStepInput = byId('roundingStepInput', HTMLInputElement);
 
     if (document.activeElement !== roundingStepInput) {
-      roundingStepInput.value = typeof s.roundingStep === 'number' ? s.roundingStep : '';
+      roundingStepInput.value = String(s.roundingStep ?? '');
     }
 
     this.renderRoundingSites();
@@ -651,20 +740,34 @@ class OptionsController {
     }
   }
 
+  /**
+   * @param {string} id
+   * @param {boolean} on
+   */
   setSwitch(id, on) {
-    const el = document.getElementById(id);
+    const el = byId(id);
 
-    el.classList.toggle('on', !!on);
+    el.classList.toggle('on', Boolean(on));
     el.setAttribute('aria-checked', on ? 'true' : 'false');
   }
 
+  /**
+   * @param {string} id
+   * @param {boolean} on
+   */
   setRadio(id, on) {
-    const el = document.getElementById(id);
+    const el = byId(id);
 
-    el.classList.toggle('active', !!on);
+    el.classList.toggle('active', Boolean(on));
     el.setAttribute('aria-checked', on ? 'true' : 'false');
   }
 
+  /**
+   * One row of a site list.
+   *
+   * @param {string} domain
+   * @param {HTMLElement[]} controls
+   */
   listItem(domain, controls) {
     const item = document.createElement('div');
 
@@ -678,6 +781,12 @@ class OptionsController {
     return item;
   }
 
+  /**
+   * @param {string} label
+   * @param {string} ariaLabel
+   * @param {() => unknown} handler
+   * @returns {HTMLButtonElement}
+   */
   linkButton(label, ariaLabel, handler) {
     const button = document.createElement('button');
 
@@ -689,8 +798,13 @@ class OptionsController {
     return button;
   }
 
+  /**
+   * Show a short message at the bottom of the page.
+   *
+   * @param {string} text
+   */
   toast(text) {
-    const el = document.getElementById('toast');
+    const el = byId('toast');
 
     el.textContent = text;
     el.classList.add('visible');

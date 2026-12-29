@@ -12,17 +12,28 @@
  * Always exits 0 when the check itself worked: outdated packages are a
  * report, not a failure. Exits 1 only when npm could not be queried.
  */
-const fs = require('fs');
-const path = require('path');
-const { execSync } = require('child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 
-/** Majors that are held back on purpose, with the reason shown in the report. */
+/**
+ * One entry of `npm outdated --json`; `current` is missing when not installed.
+ * @typedef {{ current?: string, wanted?: string, latest?: string }} OutdatedInfo
+ */
+
+/**
+ * Majors that are held back on purpose, with the reason shown in the report.
+ * @type {Record<string, string>}
+ */
 const HOLD_MAJOR = {
   '@types/node': `follows the Node version in .nvmrc (${readNodeMajor()})`,
+  typescript: 'ts-jest supports TypeScript up to 6',
+  'ts-loader': 'version 10 needs TypeScript 7',
 };
 
+/** The Node major this project runs on. */
 function readNodeMajor() {
   try {
     return fs.readFileSync(path.join(root, '.nvmrc'), 'utf8').trim();
@@ -31,10 +42,17 @@ function readNodeMajor() {
   }
 }
 
-const major = version => Number(String(version).split('.')[0]);
+/** @param {string | undefined} version */
+const major = (version) => Number(String(version).split('.')[0]);
 
-/** `npm outdated --json`; npm exits 1 whenever something is outdated, so read stdout anyway. */
+/**
+ * `npm outdated --json`; npm exits 1 whenever something is outdated, so read
+ * stdout anyway.
+ *
+ * @returns {Record<string, OutdatedInfo>}
+ */
 function npmOutdated() {
+  /** @type {string} */
   let output;
 
   try {
@@ -46,11 +64,13 @@ function npmOutdated() {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
-    if (typeof error.stdout !== 'string' || !error.stdout.trim()) {
+    const { stdout } = /** @type {{ stdout?: unknown }} */ (error);
+
+    if (typeof stdout !== 'string' || !stdout.trim()) {
       throw error;
     }
 
-    output = error.stdout;
+    output = stdout;
   }
 
   const result = JSON.parse(output || '{}');
@@ -62,17 +82,32 @@ function npmOutdated() {
   return result;
 }
 
+/**
+ * A Markdown table.
+ *
+ * @param {string[][]} rows
+ * @param {string[]} columns
+ */
 function table(rows, columns) {
   return [
     `| ${columns.join(' | ')} |`,
     `| ${columns.map(() => '---').join(' | ')} |`,
-    ...rows.map(row => `| ${row.join(' | ')} |`),
+    ...rows.map((row) => `| ${row.join(' | ')} |`),
   ].join('\n');
 }
 
+/**
+ * The report, or null when nothing needs attention.
+ *
+ * @param {Record<string, OutdatedInfo>} outdated
+ * @returns {string | null}
+ */
 function buildReport(outdated) {
+  /** @type {string[][]} */
   const safe = [];
+  /** @type {string[][]} */
   const majors = [];
+  /** @type {string[][]} */
   const held = [];
 
   for (const [name, info] of Object.entries(outdated).sort(([a], [b]) => a.localeCompare(b))) {
@@ -99,7 +134,7 @@ function buildReport(outdated) {
     parts.push(
       `### Safe updates (${safe.length})`,
       'Inside the current major version. Apply with `npm update --save`, then `make check`.',
-      table(safe, ['Package', 'Current', 'Update to'])
+      table(safe, ['Package', 'Current', 'Update to']),
     );
   }
 
@@ -108,16 +143,16 @@ function buildReport(outdated) {
       `### Major updates (${majors.length})`,
       'May contain breaking changes: read the changelog and upgrade one at a time.',
       table(
-        majors.map(row => row.slice(0, 3)),
-        ['Package', 'Current', 'Latest']
-      )
+        majors.map((row) => row.slice(0, 3)),
+        ['Package', 'Current', 'Latest'],
+      ),
     );
   }
 
   if (held.length > 0) {
     parts.push(
       `### Held back on purpose (${held.length})`,
-      table(held, ['Package', 'Current', 'Latest', 'Why'])
+      table(held, ['Package', 'Current', 'Latest', 'Why']),
     );
   }
 
@@ -149,6 +184,6 @@ function main() {
 try {
   main();
 } catch (error) {
-  console.error(`Could not check for updates: ${error.message}`);
+  console.error(`Could not check for updates: ${/** @type {Error} */ (error).message}`);
   process.exit(1);
 }

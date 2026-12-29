@@ -48,7 +48,7 @@ export interface Shop {
 // Typed assignment: tsc fails the build if shops.json stops matching ShopsConfig.
 const config: ShopsConfig = shopsFile;
 
-export const SHOPS: readonly Shop[] = config.shops.map(entry => ({
+export const SHOPS: readonly Shop[] = config.shops.map((entry) => ({
   name: entry.name,
   category: entry.category as ShopCategory,
   domains: entry.domains,
@@ -70,8 +70,8 @@ function safeQuery(root: ParentNode, selector: string): Element | null {
  * (a Shopify store on its own domain).
  */
 export function findShop(hostname: string, root: ParentNode = document): Shop | null {
-  const byDomain = SHOPS.find(shop =>
-    shop.domains.some(pattern => hostMatchesPattern(hostname, pattern))
+  const byDomain = SHOPS.find((shop) =>
+    shop.domains.some((pattern) => hostMatchesPattern(hostname, pattern)),
   );
 
   if (byDomain) {
@@ -79,7 +79,7 @@ export function findShop(hostname: string, root: ParentNode = document): Shop | 
   }
 
   return (
-    SHOPS.find(shop => shop.pageIndicators.some(selector => safeQuery(root, selector))) ?? null
+    SHOPS.find((shop) => shop.pageIndicators.some((selector) => safeQuery(root, selector))) ?? null
   );
 }
 
@@ -104,7 +104,9 @@ export function getPriceElements(shop: Shop, root: ParentNode = document): Eleme
 
   for (const selector of shop.skipSelectors) {
     try {
-      root.querySelectorAll(selector).forEach(el => skipSet.add(el));
+      for (const el of root.querySelectorAll(selector)) {
+        skipSet.add(el);
+      }
     } catch {
       // Invalid selector: ignored (config.test.ts catches these)
     }
@@ -112,7 +114,7 @@ export function getPriceElements(shop: Shop, root: ParentNode = document): Eleme
 
   for (const selector of shop.priceSelectors) {
     try {
-      root.querySelectorAll(selector).forEach(el => {
+      root.querySelectorAll(selector).forEach((el) => {
         if (!skipSet.has(el) && !isInsideSkipped(el, skipSet)) {
           elements.push(el);
         }

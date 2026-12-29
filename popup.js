@@ -1,16 +1,61 @@
 /**
  * Popup script for Price Fixer extension.
- * `api`, `isPromiseApi` and `normalizeDomain` come from ui-common.js.
+ * `api`, `isPromiseApi`, `byId` and the other helpers come from ui-common.js.
+ */
+
+/**
+ * One rounded price, as listed under "Changes".
+ * @typedef {{ original: string, rounded: string, difference: string }} PriceChange
+ */
+
+/**
+ * State of the tab, as answered by the content script
+ * (`PriceFixerContent.status()`).
+ * @typedef {object} TabStatus
+ * @property {boolean} enabled every switch allows changes on this page
+ * @property {boolean} globalEnabled
+ * @property {boolean} siteEnabled
+ * @property {boolean} sitePaused originals are shown until the user rescans
+ * @property {boolean} siteBlocked
+ * @property {string[]} blockedSites
+ * @property {boolean} pauseOnPayment
+ * @property {boolean} paymentPage
+ * @property {string | null} paymentReason why the page is protected
+ * @property {number} processedCount
+ * @property {'highlight' | 'replace'} displayMode
+ * @property {PriceChange[]} changes
+ * @property {boolean} isShoppingSite
+ * @property {string | null} shoppingSiteName
+ * @property {string[]} ruleErrors custom rules that failed to compile
+ */
+
+/**
+ * The settings the popup can change without a content script.
+ * @typedef {Pick<TabStatus, 'globalEnabled' | 'pauseOnPayment' | 'displayMode'>} StoredSettings
+ */
+
+/**
+ * Message to the content script; the fields depend on `action`.
+ * @typedef {{ action: string, enabled?: boolean, mode?: string, domain?: string, blocked?: boolean }} TabMessage
  */
 
 class PopupController {
   constructor() {
+    /** @type {chrome.tabs.Tab | null} */
     this.tab = null;
+
+    /** @type {TabStatus | null} null while the content script cannot be reached */
     this.status = null;
-    this.reachable = false;
-    this.init();
+
+    /** @type {StoredSettings} shown and toggled while `status` is null */
+    this.stored = { globalEnabled: true, pauseOnPayment: true, displayMode: 'highlight' };
+
+    /** @type {string[]} the blocklist as last rendered */
+    this.blockedSites = [];
+    void this.init();
   }
 
+  /** Draw what is known at once, then fill in the tab and the totals. */
   async init() {
     this.bindEvents();
     this.renderTheme({ effective: effectiveTheme(document.documentElement.dataset.theme) });
@@ -22,66 +67,106 @@ class PopupController {
       this.showNotice('Could not read the current tab.');
     }
 
-    this.loadStats();
+    await this.loadStats();
   }
 
+  /** Wire every control of popup.html. */
   bindEvents() {
-    const on = (id, handler) => document.getElementById(id).addEventListener('click', handler);
+    /** @type {(id: string, handler: () => unknown) => void} */
+    const on = (id, handler) => byId(id).addEventListener('click', () => void handler());
 
-    on('globalSwitch', () =>
-      this.setGlobalEnabled(!(this.status ? this.status.globalEnabled : true))
-    );
-    on('siteSwitch', () => this.setSiteEnabled(!(this.status ? this.status.siteEnabled : true)));
+    on('globalSwitch', () => this.setGlobalEnabled(!this.current().globalEnabled));
+    on('siteSwitch', () => this.setSiteEnabled(!(this.status?.siteEnabled ?? true)));
     on('modeHighlight', () => this.setMode('highlight'));
     on('modeReplace', () => this.setMode('replace'));
     on('reprocessBtn', () => this.send({ action: 'reprocess' }));
     on('restoreBtn', () => this.send({ action: 'restore' }));
     on('clearChangesBtn', () => {
-      document.getElementById('changesSection').style.display = 'none';
+      byId('changesSection').style.display = 'none';
     });
     on('noticeAction', () => this.enableOnThisSite());
     on('openOptions', () => this.openOptions());
     on('themeBtn', () => this.toggleTheme());
-    document.addEventListener('pf-theme', e => this.renderTheme(e.detail));
+    document.addEventListener('pf-theme', (e) =>
+      this.renderTheme(/** @type {CustomEvent<ThemeDetail>} */ (e).detail),
+    );
     on('rulesToggle', () => this.toggleRules());
     on('rulesSave', () => this.saveRules());
     on('securityToggle', () => this.toggleSecurity());
-    on('paymentSwitch', () =>
-      this.setPauseOnPayment(!(this.status ? this.status.pauseOnPayment !== false : true))
-    );
-    on('blockSiteBtn', () =>
-      this.setBlocked(this.domain(), !(this.status && this.status.siteBlocked))
-    );
+    on('paymentSwitch', () => this.setPauseOnPayment(!this.current().pauseOnPayment));
+    on('blockSiteBtn', () => this.toggleSiteBlocked());
     on('blockAddBtn', () => this.addBlockedFromInput());
-    document.getElementById('blockInput').addEventListener('keydown', e => {
+    byId('blockInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        this.addBlockedFromInput();
+        void this.addBlockedFromInput();
       }
     });
   }
 
+  /** The switches in effect: the tab's, or the stored ones when it cannot be reached. */
+  current() {
+    return this.status ?? this.stored;
+  }
+
+  /** Read the stored switches and show them, for tabs without a content script. */
+  async showStoredSettings() {
+    try {
+      const result = await api.storage.sync.get(['globalEnabled', 'pauseOnPayment', 'displayMode']);
+
+      this.stored = {
+        globalEnabled: result.globalEnabled !== false,
+        pauseOnPayment: result.pauseOnPayment !== false,
+        displayMode: result.displayMode === 'replace' ? 'replace' : 'highlight',
+      };
+    } catch {
+      // keep the defaults
+    }
+
+    this.renderSettings(this.stored);
+  }
+
+  /**
+   * Save a setting directly, because no content script could do it.
+   *
+   * @param {Partial<StoredSettings>} values
+   */
+  async saveStored(values) {
+    try {
+      await api.storage.sync.set(values);
+    } catch {
+      this.showNotice('Could not save — storage unavailable.');
+    }
+
+    await this.showStoredSettings();
+  }
+
   /** Flip between light and dark (an explicit choice, replacing "system"). */
-  toggleTheme() {
+  async toggleTheme() {
     const current = effectiveTheme(document.documentElement.dataset.theme);
     const next = current === 'dark' ? 'light' : 'dark';
 
     applyTheme(next);
     try {
-      api.storage.sync.set({ theme: next });
+      await api.storage.sync.set({ theme: next });
     } catch {
       // Storage not available; the page still switched
     }
   }
 
+  /**
+   * Point the theme button at the other theme.
+   *
+   * @param {Pick<ThemeDetail, 'effective'>} detail
+   */
   renderTheme({ effective }) {
     const dark = effective === 'dark';
 
     // SVG elements have no `hidden` property; toggle the attribute
-    document.querySelector('#themeBtn .icon-sun').toggleAttribute('hidden', !dark);
-    document.querySelector('#themeBtn .icon-moon').toggleAttribute('hidden', dark);
+    document.querySelector('#themeBtn .icon-sun')?.toggleAttribute('hidden', !dark);
+    document.querySelector('#themeBtn .icon-moon')?.toggleAttribute('hidden', dark);
     const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
-    const button = document.getElementById('themeBtn');
+    const button = byId('themeBtn');
 
     button.title = label;
     button.setAttribute('aria-label', label);
@@ -97,9 +182,10 @@ class PopupController {
     }
   }
 
+  /** Open or close the "Security" panel. */
   async toggleSecurity() {
-    const toggle = document.getElementById('securityToggle');
-    const panel = document.getElementById('securityPanel');
+    const toggle = byId('securityToggle');
+    const panel = byId('securityPanel');
     const open = panel.hidden;
 
     panel.hidden = !open;
@@ -109,10 +195,11 @@ class PopupController {
     }
   }
 
-  normalizeDomain(input) {
-    return normalizeDomain(input);
-  }
-
+  /**
+   * The blocklist, from the tab or else from storage.
+   *
+   * @returns {Promise<string[]>}
+   */
   async readBlockedSites() {
     if (this.status && Array.isArray(this.status.blockedSites)) {
       return this.status.blockedSites;
@@ -127,32 +214,24 @@ class PopupController {
     }
   }
 
+  /** Show the current blocklist. */
   async loadBlockedSites() {
     this.renderBlockedSites(await this.readBlockedSites());
-    if (!this.status) {
-      // Content script unreachable: read the switch state from storage
-      try {
-        const result = await api.storage.sync.get(['pauseOnPayment']);
-
-        this.setSwitch('paymentSwitch', result.pauseOnPayment !== false);
-      } catch {
-        // keep default
-      }
-    }
   }
 
+  /** @param {boolean} enabled */
   async setPauseOnPayment(enabled) {
     const response = await this.send({ action: 'setPauseOnPayment', enabled });
 
     if (!response) {
-      api.storage.sync.set({ pauseOnPayment: enabled });
-      this.setSwitch('paymentSwitch', enabled);
+      await this.saveStored({ pauseOnPayment: enabled });
     }
   }
 
+  /** Block the domain typed into the field. */
   async addBlockedFromInput() {
-    const input = document.getElementById('blockInput');
-    const domain = this.normalizeDomain(input.value);
+    const input = byId('blockInput', HTMLInputElement);
+    const domain = normalizeDomain(input.value);
 
     if (!domain) {
       input.focus();
@@ -164,13 +243,35 @@ class PopupController {
     await this.setBlocked(domain, true);
   }
 
-  /** Add or remove `domain` from the blocklist; the content script persists it if reachable. */
-  async setBlocked(domain, blocked) {
-    domain = this.normalizeDomain(domain);
-    if (!domain) {
+  /** Blocklist entries that cover this tab: its own domain or a parent of it. */
+  blockingEntries() {
+    const current = this.domain();
+
+    return this.blockedSites.filter((d) => current === d || current.endsWith(`.${d}`));
+  }
+
+  /** Block this site, or drop every entry that blocks it. */
+  async toggleSiteBlocked() {
+    const entries = this.blockingEntries();
+
+    if (entries.length === 0) {
+      await this.setBlocked(this.domain(), true);
+
       return;
     }
 
+    for (const entry of entries) {
+      await this.setBlocked(entry, false);
+    }
+  }
+
+  /**
+   * Add or remove `domain` from the blocklist; the content script persists it if reachable.
+   *
+   * @param {string} domain
+   * @param {boolean} blocked
+   */
+  async setBlocked(domain, blocked) {
     const response = await this.send({ action: 'setBlocked', domain, blocked });
 
     if (response) {
@@ -180,7 +281,7 @@ class PopupController {
     }
 
     // Content script unreachable: edit storage directly
-    const list = (await this.readBlockedSites()).filter(d => d !== domain);
+    const list = (await this.readBlockedSites()).filter((d) => d !== domain);
 
     if (blocked) {
       list.push(domain);
@@ -195,9 +296,15 @@ class PopupController {
     this.renderBlockedSites(list);
   }
 
+  /**
+   * Show the blocklist, and whether it covers this tab.
+   *
+   * @param {string[]} list
+   */
   renderBlockedSites(list) {
-    const container = document.getElementById('blockList');
-    const empty = document.getElementById('blockEmpty');
+    this.blockedSites = list;
+    const container = byId('blockList');
+    const empty = byId('blockEmpty');
 
     container.textContent = '';
     empty.hidden = list.length > 0;
@@ -219,25 +326,30 @@ class PopupController {
       container.appendChild(item);
     }
 
-    const current = this.domain();
-    const blockBtn = document.getElementById('blockSiteBtn');
-    const isBlocked = list.some(d => current === d || current.endsWith(`.${d}`));
+    const blockBtn = byId('blockSiteBtn', HTMLButtonElement);
+    const isBlocked = this.blockingEntries().length > 0;
 
     blockBtn.textContent = isBlocked ? 'Unblock this site' : 'Block this site';
-    blockBtn.disabled = !current;
+    blockBtn.disabled = !this.domain();
   }
 
+  /**
+   * This tab's domain without "www.", or "" when it has none.
+   *
+   * @returns {string}
+   */
   domain() {
     try {
-      return new URL(this.tab.url).hostname.replace(/^www\./, '');
+      return new URL(this.tab?.url ?? '').hostname.replace(/^www\./, '');
     } catch {
       return '';
     }
   }
 
+  /** Open or close the "Rules" panel. */
   async toggleRules() {
-    const toggle = document.getElementById('rulesToggle');
-    const panel = document.getElementById('rulesPanel');
+    const toggle = byId('rulesToggle');
+    const panel = byId('rulesPanel');
     const open = panel.hidden;
 
     panel.hidden = !open;
@@ -247,19 +359,31 @@ class PopupController {
     }
   }
 
+  /**
+   * The stored custom rules. Rejects when storage is unavailable.
+   *
+   * @returns {Promise<Partial<CustomRules>>}
+   */
+  async readRules() {
+    const result = await api.storage.sync.get(['customRules']);
+
+    return result.customRules || {};
+  }
+
+  /** Fill the rule fields from storage. */
   async loadRules() {
     const domain = this.domain();
 
-    document.getElementById('rulesDomain').textContent = domain || 'this site';
+    byId('rulesDomain').textContent = domain || 'this site';
+    byId('ruleSelectors', HTMLTextAreaElement).disabled = !domain;
     try {
-      const result = await api.storage.sync.get(['customRules']);
-      const rules = result.customRules || {};
+      const rules = await this.readRules();
       const selectors = rules.excludeSelectors || {};
 
-      document.getElementById('ruleSelectors').value = (selectors[domain] || []).join('\n');
-      document.getElementById('ruleSelectorsAll').value = (selectors['*'] || []).join('\n');
-      document.getElementById('ruleExclude').value = (rules.excludePatterns || []).join('\n');
-      document.getElementById('ruleExtra').value = (rules.extraPatterns || []).join('\n');
+      byId('ruleSelectors', HTMLTextAreaElement).value = (selectors[domain] || []).join('\n');
+      byId('ruleSelectorsAll', HTMLTextAreaElement).value = (selectors['*'] || []).join('\n');
+      byId('ruleExclude', HTMLTextAreaElement).value = (rules.excludePatterns || []).join('\n');
+      byId('ruleExtra', HTMLTextAreaElement).value = (rules.extraPatterns || []).join('\n');
     } catch {
       // Storage not available
     }
@@ -267,26 +391,27 @@ class PopupController {
     this.renderRuleErrors();
   }
 
+  /** Save the rule fields, keeping the selectors of other sites. */
   async saveRules() {
-    const lines = id =>
-      document
-        .getElementById(id)
-        .value.split('\n')
-        .map(l => l.trim())
-        .filter(Boolean);
+    /** @type {(id: string) => string[]} */
+    const lines = (id) => textLines(byId(id, HTMLTextAreaElement).value);
     const domain = this.domain();
-    let rules = {};
+    /** @type {Partial<CustomRules>} */
+    let rules;
 
     try {
-      rules = (await api.storage.sync.get(['customRules'])).customRules || {};
+      rules = await this.readRules();
     } catch {
-      // fall through with empty rules
+      // Saving now would drop the other sites' selectors
+      this.showNotice('Could not save the rules — storage unavailable.');
+
+      return;
     }
 
     const excludeSelectors = { ...(rules.excludeSelectors || {}) };
     const siteLines = lines('ruleSelectors');
 
-    if (siteLines.length) {
+    if (domain && siteLines.length > 0) {
       excludeSelectors[domain] = siteLines;
     } else {
       delete excludeSelectors[domain];
@@ -294,7 +419,7 @@ class PopupController {
 
     const allLines = lines('ruleSelectorsAll');
 
-    if (allLines.length) {
+    if (allLines.length > 0) {
       excludeSelectors['*'] = allLines;
     } else {
       delete excludeSelectors['*'];
@@ -306,38 +431,53 @@ class PopupController {
       extraPatterns: lines('ruleExtra'),
     };
 
-    await api.storage.sync.set({ customRules });
+    try {
+      await api.storage.sync.set({ customRules });
+    } catch {
+      this.showNotice('Could not save the rules — storage unavailable or full.');
+
+      return;
+    }
+
     // The content script re-applies on storage change; fetch its verdict
-    await new Promise(r => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 250));
     await this.loadStatus();
     this.renderRuleErrors();
   }
 
+  /** List the rules the content script could not compile. */
   renderRuleErrors() {
-    const errors = (this.status && this.status.ruleErrors) || [];
+    const errors = this.status?.ruleErrors || [];
 
-    document.getElementById('rulesErrors').textContent = errors.length
-      ? `Ignored (invalid):\n${errors.join('\n')}`
-      : '';
+    byId('rulesErrors').textContent =
+      errors.length > 0 ? `Ignored (invalid):\n${errors.join('\n')}` : '';
   }
 
+  /** @returns {Promise<chrome.tabs.Tab>} */
   async getCurrentTab() {
     const tabs = await api.tabs.query({ active: true, currentWindow: true });
 
-    if (!tabs || !tabs[0]) {
+    if (!tabs?.[0]) {
       throw new Error('No active tab');
     }
 
     return tabs[0];
   }
 
-  sendMessageToTab(message) {
+  /**
+   * Promise-based tabs.sendMessage for both browsers.
+   *
+   * @param {number} tabId
+   * @param {TabMessage} message
+   * @returns {Promise<TabStatus>}
+   */
+  sendMessageToTab(tabId, message) {
     if (isPromiseApi) {
-      return api.tabs.sendMessage(this.tab.id, message);
+      return api.tabs.sendMessage(tabId, message);
     }
 
     return new Promise((resolve, reject) => {
-      chrome.tabs.sendMessage(this.tab.id, message, response => {
+      chrome.tabs.sendMessage(tabId, message, (response) => {
         if (chrome.runtime.lastError) {
           reject(chrome.runtime.lastError);
         } else {
@@ -347,26 +487,29 @@ class PopupController {
     });
   }
 
-  /** Send an action to the content script and refresh the UI from its reply. */
+  /**
+   * Send an action to the content script and refresh the UI from its reply.
+   *
+   * @param {TabMessage} message
+   * @returns {Promise<TabStatus | null>} null when the content script cannot be reached
+   */
   async send(message) {
-    if (!this.tab) {
+    if (!this.tab?.id) {
       return null;
     }
 
     this.setLoading(true);
     try {
-      const response = await this.sendMessageToTab(message);
+      const response = await this.sendMessageToTab(this.tab.id, message);
 
       if (response && typeof response.enabled === 'boolean') {
         this.status = response;
-        this.reachable = true;
         this.render();
       }
 
       return response;
     } catch {
-      this.reachable = false;
-      this.showUnreachable();
+      await this.showUnreachable();
 
       return null;
     } finally {
@@ -374,42 +517,46 @@ class PopupController {
     }
   }
 
+  /** Ask the content script for its state and draw it. */
   async loadStatus() {
     await this.send({ action: 'getStatus' });
   }
 
+  /** Show the lifetime totals. */
   async loadStats() {
     try {
       const result = await api.storage.local.get(['stats']);
+      /** @type {Stats} */
       const stats = result.stats || {};
 
-      document.getElementById('totalRounded').textContent = stats.totalPricesRounded || 0;
-      document.getElementById('hiddenAmount').textContent = (stats.totalHiddenAmount || 0).toFixed(
-        2
-      );
+      byId('totalRounded').textContent = String(stats.totalPricesRounded || 0);
+      byId('hiddenAmount').textContent = (stats.totalHiddenAmount || 0).toFixed(2);
     } catch {
       // Stats not available
     }
   }
 
+  /** @param {boolean} enabled */
   async setGlobalEnabled(enabled) {
     const response = await this.send({ action: 'setGlobalEnabled', enabled });
 
     if (!response) {
       // Content script unreachable: still persist so other tabs pick it up
-      api.storage.sync.set({ globalEnabled: enabled });
+      await this.saveStored({ globalEnabled: enabled });
     }
   }
 
+  /** @param {boolean} enabled */
   setSiteEnabled(enabled) {
     return this.send({ action: 'setSiteEnabled', enabled });
   }
 
+  /** @param {'highlight' | 'replace'} mode */
   async setMode(mode) {
     const response = await this.send({ action: 'setMode', mode });
 
     if (!response) {
-      api.storage.sync.set({ displayMode: mode });
+      await this.saveStored({ displayMode: mode });
     }
   }
 
@@ -419,10 +566,11 @@ class PopupController {
    * permission for this origin and inject the script.
    */
   async enableOnThisSite() {
-    if (!this.tab || !this.tab.url) {
+    if (!this.tab?.url || !this.tab.id) {
       return;
     }
 
+    /** @type {string} */
     let origin;
 
     try {
@@ -432,7 +580,7 @@ class PopupController {
     }
 
     try {
-      if (api.permissions && api.permissions.request) {
+      if (api.permissions?.request) {
         const granted = await api.permissions.request({ origins: [origin] });
 
         if (!granted) {
@@ -443,7 +591,7 @@ class PopupController {
       }
 
       await api.scripting.executeScript({ target: { tabId: this.tab.id }, files: ['content.js'] });
-      await new Promise(r => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 150));
       this.hideNotice();
       await this.loadStatus();
     } catch {
@@ -451,24 +599,28 @@ class PopupController {
     }
   }
 
+  /** Show the tab's domain in the header. */
   showUrl() {
-    const el = document.getElementById('currentUrl');
+    const label = byId('currentUrl').firstChild;
     let host = 'Unknown site';
 
     try {
-      host = new URL(this.tab.url).hostname.replace(/^www\./, '');
+      host = new URL(this.tab?.url ?? '').hostname.replace(/^www\./, '');
     } catch {
       // chrome://, about:, file: etc.
     }
 
-    el.firstChild.textContent = host;
+    if (label) {
+      label.textContent = host || 'Unknown site';
+    }
   }
 
-  showUnreachable() {
+  /** No content script answered: explain why, and offer to inject it where possible. */
+  async showUnreachable() {
     this.status = null;
-    document.getElementById('priceCount').textContent = '–';
+    byId('priceCount').textContent = '–';
     let text = 'Price Fixer is not active on this page.';
-    let action = null;
+    let action = '';
 
     if (this.tab && /^https?:/.test(this.tab.url || '')) {
       text += ' It only runs on pages loaded after it was installed, or on sites you have allowed.';
@@ -478,13 +630,18 @@ class PopupController {
     }
 
     this.showNotice(text, action);
+    await this.showStoredSettings();
   }
 
+  /**
+   * @param {string} text
+   * @param {string} [actionLabel] label of the button; without it there is no button
+   */
   showNotice(text, actionLabel) {
-    const notice = document.getElementById('notice');
-    const button = document.getElementById('noticeAction');
+    const notice = byId('notice');
+    const button = byId('noticeAction');
 
-    document.getElementById('noticeText').textContent = text;
+    byId('noticeText').textContent = text;
     button.hidden = !actionLabel;
     if (actionLabel) {
       button.textContent = actionLabel;
@@ -493,10 +650,32 @@ class PopupController {
     notice.classList.add('visible');
   }
 
+  /** Remove the notice. */
   hideNotice() {
-    document.getElementById('notice').classList.remove('visible');
+    byId('notice').classList.remove('visible');
   }
 
+  /**
+   * The switches that work on any tab, reachable or not.
+   *
+   * @param {StoredSettings} settings
+   */
+  renderSettings({ globalEnabled, pauseOnPayment, displayMode }) {
+    this.setSwitch('globalSwitch', globalEnabled);
+    byId('globalSub').textContent = globalEnabled ? 'On everywhere' : 'Off everywhere';
+
+    const highlight = displayMode !== 'replace';
+
+    this.setRadio('modeHighlight', highlight);
+    this.setRadio('modeReplace', !highlight);
+    byId('modeHint').textContent = highlight
+      ? 'Highlights the real price; hover it to see the listed one.'
+      : 'Silently swaps listed prices for the real ones.';
+
+    this.setSwitch('paymentSwitch', pauseOnPayment);
+  }
+
+  /** Draw everything from `this.status`. */
   render() {
     const s = this.status;
 
@@ -506,16 +685,13 @@ class PopupController {
 
     this.hideNotice();
 
-    this.setSwitch('globalSwitch', s.globalEnabled);
-    document.getElementById('globalSub').textContent = s.globalEnabled
-      ? 'On everywhere'
-      : 'Off everywhere';
+    this.renderSettings(s);
 
     this.setSwitch('siteSwitch', s.siteEnabled);
-    const siteSub = document.getElementById('siteSub');
+    const siteSub = byId('siteSub');
 
-    siteSub.classList.toggle('blocked', !!s.siteBlocked);
-    siteSub.classList.toggle('warn', !s.siteBlocked && !!(s.pauseOnPayment && s.paymentPage));
+    siteSub.classList.toggle('blocked', Boolean(s.siteBlocked));
+    siteSub.classList.toggle('warn', !s.siteBlocked && Boolean(s.pauseOnPayment && s.paymentPage));
     if (s.siteBlocked) {
       siteSub.textContent = 'Blocked site — never changed';
     } else if (s.pauseOnPayment && s.paymentPage) {
@@ -530,7 +706,7 @@ class PopupController {
       siteSub.textContent = 'Extension is off';
     }
 
-    const badge = document.getElementById('shopBadge');
+    const badge = byId('shopBadge');
 
     if (s.isShoppingSite) {
       badge.textContent = s.shoppingSiteName || 'Shop';
@@ -539,24 +715,15 @@ class PopupController {
       badge.style.display = 'none';
     }
 
-    document.getElementById('priceCount').textContent = s.processedCount || 0;
+    byId('priceCount').textContent = String(s.processedCount || 0);
 
-    const highlight = s.displayMode !== 'replace';
-
-    this.setRadio('modeHighlight', highlight);
-    this.setRadio('modeReplace', !highlight);
-    document.getElementById('modeHint').textContent = highlight
-      ? 'Highlights the real price; hover it to see the listed one.'
-      : 'Silently swaps listed prices for the real ones.';
-
-    document.getElementById('restoreBtn').disabled = !s.enabled || !(s.processedCount > 0);
-    document.getElementById('reprocessBtn').disabled = !!s.siteBlocked;
+    byId('restoreBtn', HTMLButtonElement).disabled = !s.enabled || !(s.processedCount > 0);
+    byId('reprocessBtn', HTMLButtonElement).disabled = Boolean(s.siteBlocked);
     this.renderChanges(s.changes || []);
 
-    this.setSwitch('paymentSwitch', s.pauseOnPayment !== false);
     const reason = s.paymentReason || 'payment page';
 
-    document.getElementById('paymentSub').textContent = s.paymentPage
+    byId('paymentSub').textContent = s.paymentPage
       ? `This page looks like ${/^[aeiou]/i.test(reason) ? 'an' : 'a'} ${reason}`
       : 'Checkout, invoices, payment gateways, banks, trading and tax sites are never changed';
     if (Array.isArray(s.blockedSites)) {
@@ -564,23 +731,36 @@ class PopupController {
     }
   }
 
+  /**
+   * @param {string} id
+   * @param {boolean} on
+   */
   setSwitch(id, on) {
-    const el = document.getElementById(id);
+    const el = byId(id);
 
-    el.classList.toggle('on', !!on);
+    el.classList.toggle('on', Boolean(on));
     el.setAttribute('aria-checked', on ? 'true' : 'false');
   }
 
+  /**
+   * @param {string} id
+   * @param {boolean} on
+   */
   setRadio(id, on) {
-    const el = document.getElementById(id);
+    const el = byId(id);
 
-    el.classList.toggle('active', !!on);
+    el.classList.toggle('active', Boolean(on));
     el.setAttribute('aria-checked', on ? 'true' : 'false');
   }
 
+  /**
+   * List the rounded prices, equal ones once with their count.
+   *
+   * @param {PriceChange[]} changes
+   */
   renderChanges(changes) {
-    const section = document.getElementById('changesSection');
-    const list = document.getElementById('changesList');
+    const section = byId('changesSection');
+    const list = byId('changesList');
 
     list.textContent = '';
 
@@ -593,6 +773,7 @@ class PopupController {
     section.style.display = 'block';
 
     // Collapse duplicates (the same price appears many times in a listing)
+    /** @type {Map<string, PriceChange & { count: number }>} */
     const counts = new Map();
 
     for (const change of changes) {
@@ -628,6 +809,7 @@ class PopupController {
     }
   }
 
+  /** @param {boolean} loading */
   setLoading(loading) {
     document.body.classList.toggle('loading', loading);
   }

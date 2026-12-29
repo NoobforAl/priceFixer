@@ -25,7 +25,7 @@ export function buildPage(cards = CARDS): string {
   return `${html}</main>`;
 }
 
-export const tick = (): Promise<void> => new Promise(r => setTimeout(r, 0));
+export const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 export function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);

@@ -56,11 +56,13 @@ describe('detection', () => {
   });
 
   test('finds each price in ranges, offers and subscriptions', () => {
-    expect(PricePatterns.findPrices('$99.99 - $199.99').map(m => m.value)).toEqual([99.99, 199.99]);
-    expect(PricePatterns.findPrices('was $199.99 now $149.99').map(m => m.value)).toEqual([
+    expect(PricePatterns.findPrices('$99.99 - $199.99').map((m) => m.value)).toEqual([
+      99.99, 199.99,
+    ]);
+    expect(PricePatterns.findPrices('was $199.99 now $149.99').map((m) => m.value)).toEqual([
       199.99, 149.99,
     ]);
-    expect(PricePatterns.findPrices('$9.99/month').map(m => m.originalText)).toEqual(['$9.99']);
+    expect(PricePatterns.findPrices('$9.99/month').map((m) => m.originalText)).toEqual(['$9.99']);
   });
 
   test.each([
@@ -78,12 +80,12 @@ describe('detection', () => {
     'ab 3 Jahren',
     '2024 Krakow',
     'Krone 5',
-  ])('ignores non-price text: %s', text => {
+  ])('ignores non-price text: %s', (text) => {
     expect(PricePatterns.findPrices(text)).toEqual([]);
   });
 
   test('does not match the first 3 digits of a longer number', () => {
-    expect(PricePatterns.findPrices('$1099').map(m => m.value)).toEqual([1099]);
+    expect(PricePatterns.findPrices('$1099').map((m) => m.value)).toEqual([1099]);
   });
 });
 
@@ -140,7 +142,7 @@ describe('custom rounding step', () => {
     expect(PricePatterns.roundToStep(price, step)).toBeCloseTo(expected, 9);
   });
 
-  test.each([0, -1, NaN])('step %s (not positive) leaves the price unchanged', step => {
+  test.each([0, -1, Number.NaN])('step %s (not positive) leaves the price unchanged', (step) => {
     expect(PricePatterns.roundToStep(19.99, step)).toBe(19.99);
   });
 
@@ -227,7 +229,7 @@ describe('Indian numbering (lakh/crore): irregular 2-digit groups', () => {
       expect(m).toHaveLength(1);
       expect(m[0].value).toBe(value);
       expect(m[0].currency).toBe(currency);
-    }
+    },
   );
 
   test.each([
@@ -280,10 +282,10 @@ describe('adversarial input safety', () => {
 
 describe('PricePatterns.roundToStep: invalid inputs are inert', () => {
   test.each([
-    [Infinity, 1],
-    [NaN, 1],
-    [5, Infinity],
-    [5, NaN],
+    [Number.POSITIVE_INFINITY, 1],
+    [Number.NaN, 1],
+    [5, Number.POSITIVE_INFINITY],
+    [5, Number.NaN],
   ])('non-finite price=%s or step=%s returns the price unchanged', (price, step) => {
     expect(PricePatterns.roundToStep(price, step)).toBe(price);
   });

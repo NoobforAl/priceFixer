@@ -2,8 +2,8 @@
 // extension (dist-firefox/) loaded. web-ext reloads the extension whenever
 // dist-firefox/ changes, so `make dev-firefox` in another terminal gives live
 // reload. Set FIREFOX to the Firefox binary when it isn't on PATH.
-const path = require('path');
-const { spawn } = require('child_process');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const root = path.join(__dirname, '..');
 const server = spawn(process.execPath, [path.join(__dirname, 'dev-server.js'), '--no-open'], {
@@ -25,7 +25,7 @@ const firefox = spawn(process.execPath, args, { cwd: root, stdio: 'inherit' });
 
 const stop = () => server.kill();
 
-firefox.on('exit', code => {
+firefox.on('exit', (code) => {
   stop();
   process.exit(code ?? 0);
 });
