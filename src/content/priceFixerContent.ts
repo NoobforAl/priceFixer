@@ -2008,7 +2008,6 @@ export class PriceFixerContent {
           record.textNode.data = record.originalText || '';
         }
 
-        this.touchedNodes.delete(record.textNode);
         continue;
       }
 
@@ -2025,8 +2024,6 @@ export class PriceFixerContent {
 
           parent.insertBefore(node, anchor ?? null);
         }
-
-        this.touchedNodes.delete(node);
       }
 
       for (const node of record.inserted) {
@@ -2037,6 +2034,9 @@ export class PriceFixerContent {
     }
 
     this.records = [];
+    // Nothing is changed any more. Clearing node by node would miss the text
+    // nodes inside a swapped element, and a rescan would then skip them.
+    this.touchedNodes = new WeakSet();
     this.priceChanges = [];
     this.pricesRounded = 0;
     this.observer?.takeRecords();

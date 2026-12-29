@@ -147,6 +147,19 @@ describe('settings changed elsewhere', () => {
     expect(document.querySelector('p')!.textContent).toBe('$15');
   });
 
+  test('a split price is rounded again on every rescan', async () => {
+    const chromeApi = fakeChrome();
+
+    await boot('<div><span>$</span><span>7.</span><sup>99</sup></div>');
+    const price = document.querySelector('div')!;
+
+    expect(price.textContent).toBe('$8');
+    chromeApi.change({ roundingStep: { newValue: 5 } });
+    expect(price.textContent).toBe('$10');
+    chromeApi.change({ roundingStep: {} });
+    expect(price.textContent).toBe('$8');
+  });
+
   test('a site override survives other changes, and stops applying once removed', async () => {
     const chromeApi = fakeChrome({
       roundingStep: 5,
